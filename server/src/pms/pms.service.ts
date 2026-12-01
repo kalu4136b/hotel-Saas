@@ -4,7 +4,7 @@ import {
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
-import { In } from 'typeorm';
+import { EntityManager, In } from 'typeorm';
 import {
   RoomType,
   Room,
@@ -20,6 +20,7 @@ import {
   FolioPayment,
   AuditLog,
   Property,
+  User,
 } from '../entities';
 import { EventsGateway } from '../events/events.gateway';
 import { TenantConnectionManager } from '../database/tenant-connection-manager.service';
@@ -30,6 +31,184 @@ export class PmsService {
     private readonly tenantConn: TenantConnectionManager,
     private readonly eventsGateway: EventsGateway,
   ) {}
+
+  private getPropertyDateStr(timezone?: string, date: Date = new Date()): string {
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: timezone || 'Asia/Colombo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(date);
+    } catch {
+      return date.toISOString().split('T')[0];
+    }
+  }
+
+  private formatFolioNumber(reservationNumber?: string, folioId?: string): string {
+    if (reservationNumber) {
+      const cleaned = reservationNumber.replace(/^BK-/i, '').trim();
+      return `FOL-${cleaned}`;
+    }
+    return `FOL-${(folioId || '').slice(0, 8).toUpperCase()}`;
+  }
+
+  private formatCurrencyPrefix(currency?: string): string {
+    const code = (currency || 'LKR').toUpperCase();
+    if (code === 'LKR') return 'Rs.';
+    if (code === 'USD') return '$';
+    return code;
+  }
+
+  private computeLodgingBreakdown(
+    lodgingAmount: number,
+    prop?: Pick<Property, 'defaultTaxRate' | 'serviceChargeRate' | 'currency'> | null,
+  ) {
+    const taxRate = Number(prop?.defaultTaxRate ?? 10);
+    const serviceChargeRate = Number(prop?.serviceChargeRate ?? 0);
+    const taxAmount = Number(((lodgingAmount * taxRate) / 100).toFixed(2));
+    const serviceChargeAmount = Number(((lodgingAmount * serviceChargeRate) / 100).toFixed(2));
+    const totalCharges = Number((lodgingAmount + taxAmount + serviceChargeAmount).toFixed(2));
+    const currencyPrefix = this.formatCurrencyPrefix(prop?.currency);
+    return { taxRate, serviceChargeRate, taxAmount, serviceChargeAmount, totalCharges, currencyPrefix };
+  }
+
+  private validatePositiveAmount(rawAmount: unknown, label = 'Amount'): number {
+    const amount = Number(rawAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException(`${label} must be a positive number`);
+    }
+    return Number(amount.toFixed(2));
+  }
+
+  private syncFolioTotals(folio: GuestFolio) {
+    folio.balanceDue = Number(
+      (Number(folio.totalCharges) - Number(folio.totalPayments)).toFixed(2),
+    );
+    folio.status =
+      folio.balanceDue <= 0.05 && folio.balanceDue >= -0.05
+        ? FolioStatus.SETTLED
+        : FolioStatus.OPEN;
+  }
+
+  private async getLockedFolioAndCheckEditable(
+    manager: EntityManager,
+    tenantId: string,
+    propertyId: string,
+    reservationId: string,
+    allowCheckedOut = false,
+  ): Promise<{ folio: GuestFolio; reservation: Reservation | null }> {
+    const folioRepo = manager.getRepository(GuestFolio);
+    const folio = await folioRepo.findOne({
+      where: { reservationId, tenantId, propertyId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!folio) throw new NotFoundException('Guest folio not found');
+
+    const reservation = await manager.getRepository(Reservation).findOne({
+      where: { id: reservationId, tenantId, propertyId },
+    });
+    if (
+      !allowCheckedOut &&
+      reservation &&
+      (reservation.status === ReservationStatus.CHECKED_OUT ||
+        reservation.status === ReservationStatus.CANCELLED ||
+        reservation.status === ReservationStatus.NO_SHOW)
+    ) {
+      throw new BadRequestException(
+        `Cannot modify folio for a reservation in ${reservation.status} status`,
+      );
+    }
+    return { folio, reservation };
+  }
+
+  private async openFolioForReservation(
+    manager: EntityManager,
+    tenantId: string,
+    propertyId: string,
+    reservation: Reservation,
+    room: Room,
+    prop?: Property | null,
+  ): Promise<GuestFolio> {
+    const folioRepo = manager.getRepository(GuestFolio);
+    let folio = await folioRepo.findOne({
+      where: { reservationId: reservation.id, tenantId, propertyId },
+    });
+    if (folio) return folio;
+
+    const lodgingAmount = Number(reservation.totalAmount);
+    const {
+      taxRate,
+      serviceChargeRate,
+      taxAmount,
+      serviceChargeAmount,
+      totalCharges,
+      currencyPrefix,
+    } = this.computeLodgingBreakdown(lodgingAmount, prop);
+    const totalPayments = Number(reservation.depositPaid || 0);
+    const balanceDue = Number((totalCharges - totalPayments).toFixed(2));
+
+    folio = folioRepo.create({
+      tenantId,
+      propertyId,
+      reservationId: reservation.id,
+      guestId: reservation.guestId,
+      roomId: room.id,
+      totalCharges,
+      totalPayments,
+      balanceDue,
+      status:
+        balanceDue <= 0.05 && balanceDue >= -0.05 ? FolioStatus.SETTLED : FolioStatus.OPEN,
+    });
+    folio = await folioRepo.save(folio);
+
+    const itemRepo = manager.getRepository(FolioItem);
+    await itemRepo.save({
+      folioId: folio.id,
+      chargeType: FolioChargeType.ROOM_CHARGE,
+      description: `Lodging (${reservation.nightsCount} ${
+        reservation.nightsCount === 1 ? 'Night' : 'Nights'
+      } @ ${currencyPrefix} ${Number(reservation.nightlyRate).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}/night)`,
+      amount: lodgingAmount,
+      referenceId: reservation.reservationNumber,
+    });
+
+    if (taxAmount > 0) {
+      await itemRepo.save({
+        folioId: folio.id,
+        chargeType: FolioChargeType.TAX,
+        description: `Lodging Tax (${taxRate.toFixed(taxRate % 1 === 0 ? 0 : 2)}%)`,
+        amount: taxAmount,
+        referenceId: reservation.reservationNumber,
+      });
+    }
+
+    if (serviceChargeAmount > 0) {
+      await itemRepo.save({
+        folioId: folio.id,
+        chargeType: FolioChargeType.OTHER,
+        description: `Service Charge (${serviceChargeRate.toFixed(
+          serviceChargeRate % 1 === 0 ? 0 : 2,
+        )}%)`,
+        amount: serviceChargeAmount,
+        referenceId: `SVC-${reservation.reservationNumber}`,
+      });
+    }
+
+    if (totalPayments > 0) {
+      await manager.getRepository(FolioPayment).save({
+        folioId: folio.id,
+        paymentMethod: 'DEPOSIT',
+        amount: totalPayments,
+        receiptNumber: `DEP-${reservation.reservationNumber}`,
+      });
+    }
+
+    return folio;
+  }
 
   // ==========================================
   // 1. ROOM TYPES
@@ -473,7 +652,7 @@ export class PmsService {
   }
 
   // ==========================================
-  // 5. CHECK-IN
+  // 5. CHECK-IN & WALK-IN
   // ==========================================
   async checkIn(
     rawTenantId: string,
@@ -481,6 +660,13 @@ export class PmsService {
     reservationId: string,
     roomId: string,
     userId: string,
+    guestUpdates?: {
+      passportOrId?: string;
+      nationality?: string;
+      phone?: string;
+      email?: string;
+      specialRequests?: string;
+    },
   ) {
     const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
@@ -506,6 +692,9 @@ export class PmsService {
       }
       if (reservation.status === ReservationStatus.CANCELLED) {
         throw new BadRequestException('Cannot check in a cancelled reservation');
+      }
+      if (reservation.status === ReservationStatus.NO_SHOW) {
+        throw new BadRequestException('Cannot check in a NO_SHOW reservation');
       }
 
       // Validate Room
@@ -539,6 +728,42 @@ export class PmsService {
         );
       }
 
+      // Update optional registration verification fields on Guest & Reservation
+      if (guestUpdates && reservation.guest) {
+        const guest = reservation.guest;
+        let guestDirty = false;
+        if (guestUpdates.passportOrId !== undefined) {
+          guest.passportOrId = guestUpdates.passportOrId.trim() || guest.passportOrId;
+          guestDirty = true;
+        }
+        if (guestUpdates.nationality !== undefined) {
+          guest.nationality = guestUpdates.nationality.trim() || guest.nationality;
+          guestDirty = true;
+        }
+        if (guestUpdates.phone !== undefined) {
+          guest.phone = guestUpdates.phone.trim() || guest.phone;
+          guestDirty = true;
+        }
+        if (guestUpdates.email !== undefined) {
+          guest.email = guestUpdates.email.trim() || guest.email;
+          guestDirty = true;
+        }
+        if (guestDirty) {
+          await queryRunner.manager.getRepository(Guest).save(guest);
+        }
+        if (guestUpdates.specialRequests !== undefined) {
+          reservation.specialRequests = guestUpdates.specialRequests.trim();
+        }
+      }
+
+      // If switching from another pre-assigned RESERVED room, release the previous room
+      if (reservation.roomId && reservation.roomId !== room.id) {
+        await queryRunner.manager.getRepository(Room).update(
+          { id: reservation.roomId, tenantId, propertyId, status: RoomStatus.RESERVED },
+          { status: RoomStatus.AVAILABLE },
+        );
+      }
+
       // Update Room to OCCUPIED
       room.status = RoomStatus.OCCUPIED;
       await queryRunner.manager.getRepository(Room).save(room);
@@ -548,65 +773,18 @@ export class PmsService {
       reservation.roomId = room.id;
       await resRepo.save(reservation);
 
-      // Create or retrieve Guest Folio
-      const folioRepo = queryRunner.manager.getRepository(GuestFolio);
-      let folio = await folioRepo.findOne({
-        where: { reservationId: reservation.id, tenantId, propertyId },
+      const prop = await queryRunner.manager.getRepository(Property).findOne({
+        where: { id: propertyId, tenantId },
       });
 
-      if (!folio) {
-        // Lodging total + property tax
-        const prop = await queryRunner.manager.getRepository(Property).findOne({
-          where: { id: propertyId, tenantId },
-        });
-        const taxRate = Number(prop?.defaultTaxRate || 10) / 100;
-        const lodgingAmount = Number(reservation.totalAmount);
-        const taxAmount = Number((lodgingAmount * taxRate).toFixed(2));
-        const totalCharges = Number((lodgingAmount + taxAmount).toFixed(2));
-        const totalPayments = Number(reservation.depositPaid || 0);
-        const balanceDue = Number((totalCharges - totalPayments).toFixed(2));
-
-        folio = folioRepo.create({
-          tenantId,
-          propertyId,
-          reservationId: reservation.id,
-          guestId: reservation.guestId,
-          roomId: room.id,
-          totalCharges,
-          totalPayments,
-          balanceDue,
-          status: FolioStatus.OPEN,
-        });
-        folio = await folioRepo.save(folio);
-
-        // Add Lodging item
-        await queryRunner.manager.getRepository(FolioItem).save({
-          folioId: folio.id,
-          chargeType: FolioChargeType.ROOM_CHARGE,
-          description: `Lodging (${reservation.nightsCount} Nights @ $${reservation.nightlyRate}/night)`,
-          amount: lodgingAmount,
-          referenceId: reservation.reservationNumber,
-        });
-
-        // Add Tax item
-        await queryRunner.manager.getRepository(FolioItem).save({
-          folioId: folio.id,
-          chargeType: FolioChargeType.TAX,
-          description: `Lodging Tax & Surcharge (${(taxRate * 100).toFixed(0)}%)`,
-          amount: taxAmount,
-          referenceId: reservation.reservationNumber,
-        });
-
-        // If deposit was paid, add payment item
-        if (totalPayments > 0) {
-          await queryRunner.manager.getRepository(FolioPayment).save({
-            folioId: folio.id,
-            paymentMethod: 'DEPOSIT',
-            amount: totalPayments,
-            receiptNumber: `DEP-${reservation.reservationNumber}`,
-          });
-        }
-      }
+      const folio = await this.openFolioForReservation(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservation,
+        room,
+        prop,
+      );
 
       // Log Audit
       await queryRunner.manager.getRepository(AuditLog).save({
@@ -619,7 +797,7 @@ export class PmsService {
         details: JSON.stringify({
           reservationNumber: reservation.reservationNumber,
           room: room.roomNumber,
-          guest: reservation.guest.fullName,
+          guest: reservation.guest?.fullName,
         }),
       });
 
@@ -635,6 +813,551 @@ export class PmsService {
       }
 
       return { reservation, folio };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  async walkInCheckIn(
+    rawTenantId: string,
+    rawPropertyId: string,
+    dto: {
+      guestName: string;
+      guestEmail?: string;
+      guestPhone?: string;
+      passportOrId?: string;
+      nationality?: string;
+      roomId: string;
+      checkInDate?: string;
+      checkOutDate: string;
+      adultsCount?: number;
+      childrenCount?: number;
+      depositPaid?: number;
+      specialRequests?: string;
+    },
+    userId: string,
+  ) {
+    if (!dto.guestName?.trim()) {
+      throw new BadRequestException('Guest full name is required');
+    }
+    if (!dto.roomId) {
+      throw new BadRequestException('A physical room must be selected for walk-in check-in');
+    }
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const prop = await queryRunner.manager.getRepository(Property).findOne({
+        where: { id: propertyId, tenantId },
+      });
+      const checkInDate = dto.checkInDate || this.getPropertyDateStr(prop?.timezone);
+      const start = new Date(checkInDate);
+      const end = new Date(dto.checkOutDate);
+      if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+        throw new BadRequestException('Invalid check-in or check-out date format');
+      }
+      if (end.getTime() <= start.getTime()) {
+        throw new BadRequestException('Check-out date must be strictly after check-in date');
+      }
+
+      const room = await queryRunner.manager.getRepository(Room).findOne({
+        where: { id: dto.roomId, tenantId, propertyId },
+        relations: { roomType: true },
+      });
+      if (!room) throw new NotFoundException('Selected room not found on this property');
+      if (room.status !== RoomStatus.AVAILABLE) {
+        throw new BadRequestException(`Room ${room.roomNumber} is currently ${room.status}`);
+      }
+      if (
+        room.cleanlinessStatus === CleanlinessStatus.DIRTY ||
+        room.cleanlinessStatus === CleanlinessStatus.IN_CLEANING
+      ) {
+        throw new BadRequestException(
+          `Room ${room.roomNumber} is ${room.cleanlinessStatus}. Please mark CLEAN before check-in.`,
+        );
+      }
+
+      const guestRepo = queryRunner.manager.getRepository(Guest);
+      let guest = await guestRepo.findOne({
+        where: { tenantId, propertyId, fullName: dto.guestName.trim() },
+      });
+      if (!guest) {
+        guest = guestRepo.create({
+          tenantId,
+          propertyId,
+          fullName: dto.guestName.trim(),
+          email: dto.guestEmail?.trim() || undefined,
+          phone: dto.guestPhone?.trim() || undefined,
+          passportOrId: dto.passportOrId?.trim() || undefined,
+          nationality: dto.nationality?.trim() || undefined,
+        });
+      } else {
+        if (dto.guestEmail?.trim()) guest.email = dto.guestEmail.trim();
+        if (dto.guestPhone?.trim()) guest.phone = dto.guestPhone.trim();
+        if (dto.passportOrId?.trim()) guest.passportOrId = dto.passportOrId.trim();
+        if (dto.nationality?.trim()) guest.nationality = dto.nationality.trim();
+      }
+      guest = await guestRepo.save(guest);
+
+      const nightsCount = Math.max(
+        1,
+        Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
+      );
+      const nightlyRate = Number(room.roomType?.basePricePerNight || 0);
+      const totalAmount = Number((nightsCount * nightlyRate).toFixed(2));
+      const depositPaid = Math.max(0, Number(dto.depositPaid || 0));
+
+      const resRepo = queryRunner.manager.getRepository(Reservation);
+      const count = await resRepo.count({ where: { tenantId, propertyId } });
+      const reservationNumber = `BK-${(9040 + count + 1).toString()}`;
+
+      const reservation = await resRepo.save(
+        resRepo.create({
+          tenantId,
+          propertyId,
+          reservationNumber,
+          guestId: guest.id,
+          roomTypeId: room.roomTypeId,
+          roomId: room.id,
+          checkInDate,
+          checkOutDate: dto.checkOutDate,
+          nightsCount,
+          adultsCount: Number(dto.adultsCount) || 1,
+          childrenCount: Number(dto.childrenCount) || 0,
+          nightlyRate,
+          totalAmount,
+          depositPaid,
+          status: ReservationStatus.CHECKED_IN,
+          source: 'WALK_IN',
+          specialRequests: dto.specialRequests?.trim() || undefined,
+        }),
+      );
+
+      room.status = RoomStatus.OCCUPIED;
+      await queryRunner.manager.getRepository(Room).save(room);
+
+      const folio = await this.openFolioForReservation(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservation,
+        room,
+        prop,
+      );
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: 'WALK_IN_CHECKED_IN',
+        entity: 'Reservation',
+        entityId: reservation.id,
+        details: JSON.stringify({
+          reservationNumber,
+          room: room.roomNumber,
+          guest: guest.fullName,
+          depositPaid,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        this.eventsGateway.notifyRoomStatusUpdate(propertyId, room);
+        this.eventsGateway.notifyFolioUpdate(propertyId, folio);
+      } catch (err) {
+        console.error('Failed to dispatch websocket events on walk-in check-in:', err);
+      }
+
+      return { reservation, folio };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  // ==========================================
+  // 5B. IN-STAY LIFECYCLE (ROOM MOVE, STAY DATES, CANCEL/NO-SHOW)
+  // ==========================================
+  async moveRoom(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    dto: { targetRoomId: string; reason?: string; adjustRate?: boolean },
+    userId: string,
+  ) {
+    if (!dto.targetRoomId) {
+      throw new BadRequestException('Target room is required');
+    }
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const resRepo = queryRunner.manager.getRepository(Reservation);
+      const reservation = await resRepo.findOne({
+        where: { id: reservationId, tenantId, propertyId },
+        relations: { guest: true, room: true, roomType: true },
+      });
+      if (!reservation) throw new NotFoundException('Reservation not found');
+      if (reservation.status !== ReservationStatus.CHECKED_IN) {
+        throw new BadRequestException('Room moves are only allowed for checked-in guests');
+      }
+      if (reservation.roomId === dto.targetRoomId) {
+        throw new BadRequestException('Guest is already assigned to this room');
+      }
+
+      const roomRepo = queryRunner.manager.getRepository(Room);
+      const targetRoom = await roomRepo.findOne({
+        where: { id: dto.targetRoomId, tenantId, propertyId },
+        relations: { roomType: true },
+      });
+      if (!targetRoom) throw new NotFoundException('Target room not found');
+      if (targetRoom.status !== RoomStatus.AVAILABLE) {
+        throw new BadRequestException(`Room ${targetRoom.roomNumber} is ${targetRoom.status}`);
+      }
+      if (
+        targetRoom.cleanlinessStatus === CleanlinessStatus.DIRTY ||
+        targetRoom.cleanlinessStatus === CleanlinessStatus.IN_CLEANING
+      ) {
+        throw new BadRequestException(
+          `Room ${targetRoom.roomNumber} is ${targetRoom.cleanlinessStatus} and not ready for move-in`,
+        );
+      }
+
+      const previousRoom = reservation.room;
+      if (previousRoom) {
+        previousRoom.status = RoomStatus.AVAILABLE;
+        previousRoom.cleanlinessStatus = CleanlinessStatus.DIRTY;
+        await roomRepo.save(previousRoom);
+      }
+
+      targetRoom.status = RoomStatus.OCCUPIED;
+      await roomRepo.save(targetRoom);
+
+      const prop = await queryRunner.manager.getRepository(Property).findOne({
+        where: { id: propertyId, tenantId },
+      });
+      const folio = await queryRunner.manager.getRepository(GuestFolio).findOne({
+        where: { reservationId: reservation.id, tenantId, propertyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      const oldRate = Number(reservation.nightlyRate);
+      const newRate = Number(targetRoom.roomType?.basePricePerNight ?? oldRate);
+      let rateAdjustmentAmount = 0;
+
+      if (dto.adjustRate && targetRoom.roomTypeId !== reservation.roomTypeId && newRate !== oldRate) {
+        const diffPerNight = Number((newRate - oldRate).toFixed(2));
+        const propDate = this.getPropertyDateStr(prop?.timezone);
+        const startMs = new Date(Math.max(new Date(reservation.checkInDate).getTime(), new Date(propDate).getTime())).getTime();
+        const endMs = new Date(reservation.checkOutDate).getTime();
+        const remainingNights = Math.max(1, Math.ceil((endMs - startMs) / (1000 * 60 * 60 * 24)));
+        const lodgingDelta = Number((diffPerNight * remainingNights).toFixed(2));
+        const breakdown = this.computeLodgingBreakdown(lodgingDelta, prop);
+        rateAdjustmentAmount = breakdown.totalCharges;
+
+        if (folio && rateAdjustmentAmount !== 0) {
+          await queryRunner.manager.getRepository(FolioItem).save({
+            folioId: folio.id,
+            chargeType: lodgingDelta > 0 ? FolioChargeType.ROOM_CHARGE : FolioChargeType.OTHER,
+            description: `Room Move ${
+              lodgingDelta > 0 ? 'Upgrade' : 'Rate Adjustment'
+            } (#${previousRoom?.roomNumber || '—'} → #${targetRoom.roomNumber}, ${remainingNights} nt incl. tax/svc)`,
+            amount: rateAdjustmentAmount,
+            referenceId: `MOVE-${reservation.reservationNumber}`,
+          });
+          folio.totalCharges = Number((Number(folio.totalCharges) + rateAdjustmentAmount).toFixed(2));
+          reservation.totalAmount = Number((Number(reservation.totalAmount) + lodgingDelta).toFixed(2));
+          reservation.nightlyRate = newRate;
+        }
+      }
+
+      reservation.roomId = targetRoom.id;
+      reservation.roomTypeId = targetRoom.roomTypeId;
+      await resRepo.save(reservation);
+
+      if (folio) {
+        folio.roomId = targetRoom.id;
+        this.syncFolioTotals(folio);
+        await queryRunner.manager.getRepository(GuestFolio).save(folio);
+      }
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: 'GUEST_ROOM_MOVED',
+        entity: 'Reservation',
+        entityId: reservation.id,
+        details: JSON.stringify({
+          reservationNumber: reservation.reservationNumber,
+          fromRoom: previousRoom?.roomNumber || null,
+          toRoom: targetRoom.roomNumber,
+          reason: dto.reason?.trim() || 'Guest request / operational move',
+          rateAdjustmentAmount,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        if (previousRoom) this.eventsGateway.notifyRoomStatusUpdate(propertyId, previousRoom);
+        this.eventsGateway.notifyRoomStatusUpdate(propertyId, targetRoom);
+        if (folio) this.eventsGateway.notifyFolioUpdate(propertyId, folio);
+      } catch (err) {
+        console.error('Failed to dispatch websocket events on room move:', err);
+      }
+
+      return { reservation, folio };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  async adjustStayDates(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    dto: { checkOutDate: string; reason?: string },
+    userId: string,
+  ) {
+    if (!dto.checkOutDate) {
+      throw new BadRequestException('New check-out date is required');
+    }
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const resRepo = queryRunner.manager.getRepository(Reservation);
+      const reservation = await resRepo.findOne({
+        where: { id: reservationId, tenantId, propertyId },
+      });
+      if (!reservation) throw new NotFoundException('Reservation not found');
+      if (
+        reservation.status !== ReservationStatus.CONFIRMED &&
+        reservation.status !== ReservationStatus.CHECKED_IN
+      ) {
+        throw new BadRequestException(
+          `Cannot adjust dates for reservation in ${reservation.status} status`,
+        );
+      }
+
+      const start = new Date(reservation.checkInDate);
+      const newEnd = new Date(dto.checkOutDate);
+      if (isNaN(start.getTime()) || isNaN(newEnd.getTime())) {
+        throw new BadRequestException('Invalid check-out date format');
+      }
+      if (newEnd.getTime() <= start.getTime()) {
+        throw new BadRequestException('Check-out date must be strictly after check-in date');
+      }
+
+      const newNights = Math.max(
+        1,
+        Math.ceil((newEnd.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
+      );
+      const oldNights = Number(reservation.nightsCount);
+      const deltaNights = newNights - oldNights;
+      if (deltaNights === 0 && dto.checkOutDate === reservation.checkOutDate) {
+        await queryRunner.rollbackTransaction();
+        return { reservation, folio: null };
+      }
+
+      const nightlyRate = Number(reservation.nightlyRate);
+      const lodgingDelta = Number((deltaNights * nightlyRate).toFixed(2));
+      const oldCheckOut = reservation.checkOutDate;
+
+      reservation.checkOutDate = dto.checkOutDate;
+      reservation.nightsCount = newNights;
+      reservation.totalAmount = Number((newNights * nightlyRate).toFixed(2));
+      await resRepo.save(reservation);
+
+      let savedFolio: GuestFolio | null = null;
+      if (reservation.status === ReservationStatus.CHECKED_IN && deltaNights !== 0) {
+        const folioRepo = queryRunner.manager.getRepository(GuestFolio);
+        const folio = await folioRepo.findOne({
+          where: { reservationId: reservation.id, tenantId, propertyId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (folio) {
+          const prop = await queryRunner.manager.getRepository(Property).findOne({
+            where: { id: propertyId, tenantId },
+          });
+          const {
+            taxRate,
+            serviceChargeRate,
+            taxAmount,
+            serviceChargeAmount,
+            totalCharges,
+            currencyPrefix,
+          } = this.computeLodgingBreakdown(lodgingDelta, prop);
+
+          const itemRepo = queryRunner.manager.getRepository(FolioItem);
+          const actionLabel = deltaNights > 0 ? 'Stay Extension' : 'Early Departure Credit';
+          await itemRepo.save({
+            folioId: folio.id,
+            chargeType: deltaNights > 0 ? FolioChargeType.ROOM_CHARGE : FolioChargeType.OTHER,
+            description: `${actionLabel} (${Math.abs(deltaNights)} ${
+              Math.abs(deltaNights) === 1 ? 'Night' : 'Nights'
+            } @ ${currencyPrefix} ${nightlyRate.toFixed(2)}/night)`,
+            amount: lodgingDelta,
+            referenceId: `EXT-${reservation.reservationNumber}`,
+          });
+
+          if (taxAmount !== 0) {
+            await itemRepo.save({
+              folioId: folio.id,
+              chargeType: FolioChargeType.TAX,
+              description: `${actionLabel} Tax (${taxRate}%)`,
+              amount: taxAmount,
+              referenceId: `EXT-${reservation.reservationNumber}`,
+            });
+          }
+
+          if (serviceChargeAmount !== 0) {
+            await itemRepo.save({
+              folioId: folio.id,
+              chargeType: FolioChargeType.OTHER,
+              description: `${actionLabel} Service Charge (${serviceChargeRate}%)`,
+              amount: serviceChargeAmount,
+              referenceId: `SVC-EXT-${reservation.reservationNumber}`,
+            });
+          }
+
+          folio.totalCharges = Number((Number(folio.totalCharges) + totalCharges).toFixed(2));
+          this.syncFolioTotals(folio);
+          savedFolio = await folioRepo.save(folio);
+        }
+      }
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: 'RESERVATION_DATES_UPDATED',
+        entity: 'Reservation',
+        entityId: reservation.id,
+        details: JSON.stringify({
+          reservationNumber: reservation.reservationNumber,
+          oldCheckOut,
+          newCheckOut: dto.checkOutDate,
+          oldNights,
+          newNights,
+          reason: dto.reason?.trim() || 'Guest stay adjustment',
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      if (savedFolio) {
+        try {
+          this.eventsGateway.notifyFolioUpdate(propertyId, savedFolio);
+        } catch (err) {
+          console.error('Failed to dispatch websocket event for date adjustment:', err);
+        }
+      }
+
+      return { reservation, folio: savedFolio };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  async cancelOrNoShowReservation(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    targetStatus: ReservationStatus.CANCELLED | ReservationStatus.NO_SHOW,
+    reason: string | undefined,
+    userId: string,
+  ) {
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const resRepo = queryRunner.manager.getRepository(Reservation);
+      const reservation = await resRepo.findOne({
+        where: { id: reservationId, tenantId, propertyId },
+      });
+      if (!reservation) throw new NotFoundException('Reservation not found');
+      if (reservation.status !== ReservationStatus.CONFIRMED) {
+        throw new BadRequestException(
+          `Only CONFIRMED arrivals can be marked ${targetStatus} (current: ${reservation.status})`,
+        );
+      }
+
+      reservation.status = targetStatus;
+      await resRepo.save(reservation);
+
+      let releasedRoom: Room | null = null;
+      if (reservation.roomId) {
+        const roomRepo = queryRunner.manager.getRepository(Room);
+        const room = await roomRepo.findOne({
+          where: { id: reservation.roomId, tenantId, propertyId },
+        });
+        if (room && room.status === RoomStatus.RESERVED) {
+          room.status = RoomStatus.AVAILABLE;
+          releasedRoom = await roomRepo.save(room);
+        }
+      }
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: targetStatus === ReservationStatus.NO_SHOW ? 'RESERVATION_NO_SHOW' : 'RESERVATION_CANCELLED',
+        entity: 'Reservation',
+        entityId: reservation.id,
+        details: JSON.stringify({
+          reservationNumber: reservation.reservationNumber,
+          reason: reason?.trim() || targetStatus,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      if (releasedRoom) {
+        try {
+          this.eventsGateway.notifyRoomStatusUpdate(propertyId, releasedRoom);
+        } catch (err) {
+          console.error('Failed to emit room release event:', err);
+        }
+      }
+
+      return { success: true, reservation };
     } catch (err) {
       await queryRunner.rollbackTransaction();
       throw err;
@@ -678,9 +1401,23 @@ export class PmsService {
         where: { reservationId: reservation.id, tenantId, propertyId },
       });
 
+      const prop = await queryRunner.manager.getRepository(Property).findOne({
+        where: { id: propertyId, tenantId },
+      });
+      const currencyPrefix = this.formatCurrencyPrefix(prop?.currency);
+
       if (folio && Number(folio.balanceDue) > 0.05) {
         throw new BadRequestException(
-          `Cannot check out with outstanding folio balance of $${Number(folio.balanceDue).toFixed(2)}. Please settle folio first.`,
+          `Cannot check out with outstanding folio balance of ${currencyPrefix} ${Number(
+            folio.balanceDue,
+          ).toFixed(2)}. Please settle folio first.`,
+        );
+      }
+      if (folio && Number(folio.balanceDue) < -0.05) {
+        throw new BadRequestException(
+          `Guest has an unrefunded credit balance of ${currencyPrefix} ${Math.abs(
+            Number(folio.balanceDue),
+          ).toFixed(2)}. Please issue a refund before check-out.`,
         );
       }
 
@@ -746,8 +1483,532 @@ export class PmsService {
   }
 
   // ==========================================
-  // 7. GUEST FOLIOS
+  // 7. GUEST FOLIOS & FRONT DESK OVERVIEW / DAILY SHEET
   // ==========================================
+  async getFrontDeskOverview(rawTenantId: string, rawPropertyId: string) {
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+
+    const [prop, rooms, reservations, folios] = await Promise.all([
+      ds.getRepository(Property).findOne({ where: { id: propertyId, tenantId } }),
+      ds.getRepository(Room).find({
+        where: { tenantId, propertyId },
+        relations: { roomType: true },
+        order: { floor: 'ASC', roomNumber: 'ASC' },
+      }),
+      ds.getRepository(Reservation).find({
+        where: { tenantId, propertyId },
+        relations: { guest: true, roomType: true, room: true },
+        order: { createdAt: 'DESC' },
+      }),
+      ds.getRepository(GuestFolio).find({
+        where: { tenantId, propertyId },
+      }),
+    ]);
+
+    const todayStr = this.getPropertyDateStr(prop?.timezone);
+    const windowStart = new Date(Date.now() - 48 * 3600 * 1000);
+    const windowEnd = new Date(Date.now() + 48 * 3600 * 1000);
+
+    const [recentItems, recentPayments] = await Promise.all([
+      ds
+        .getRepository(FolioItem)
+        .createQueryBuilder('fi')
+        .innerJoin('fi.folio', 'f')
+        .where('f.tenantId = :tenantId', { tenantId })
+        .andWhere('f.propertyId = :propertyId', { propertyId })
+        .andWhere('fi.postedAt BETWEEN :start AND :end', { start: windowStart, end: windowEnd })
+        .getMany(),
+      ds
+        .getRepository(FolioPayment)
+        .createQueryBuilder('fp')
+        .innerJoin('fp.folio', 'f')
+        .where('f.tenantId = :tenantId', { tenantId })
+        .andWhere('f.propertyId = :propertyId', { propertyId })
+        .andWhere('fp.paidAt BETWEEN :start AND :end', { start: windowStart, end: windowEnd })
+        .getMany(),
+    ]);
+
+    const todayChargesTotal = Number(
+      recentItems
+        .filter((i) => this.getPropertyDateStr(prop?.timezone, i.postedAt) === todayStr)
+        .reduce((sum, i) => sum + Number(i.amount), 0)
+        .toFixed(2),
+    );
+    const todayPaymentsTotal = Number(
+      recentPayments
+        .filter((p) => this.getPropertyDateStr(prop?.timezone, p.paidAt) === todayStr)
+        .reduce((sum, p) => sum + Number(p.amount), 0)
+        .toFixed(2),
+    );
+
+    const folioByResId = new Map<string, GuestFolio>();
+    for (const f of folios) {
+      folioByResId.set(f.reservationId, f);
+    }
+
+    const enrichedReservations = reservations.map((r) => {
+      const folio = folioByResId.get(r.id);
+      return Object.assign({}, r, {
+        folio: folio
+          ? {
+              id: folio.id,
+              folioNumber: this.formatFolioNumber(r.reservationNumber, folio.id),
+              status: folio.status,
+              totalCharges: Number(folio.totalCharges),
+              totalPayments: Number(folio.totalPayments),
+              balanceDue: Number(folio.balanceDue),
+            }
+          : null,
+      });
+    });
+
+    const totalRooms = rooms.length;
+    const occupiedRooms = rooms.filter((r) => r.status === RoomStatus.OCCUPIED).length;
+    const availableReadyRooms = rooms.filter(
+      (r) =>
+        r.status === RoomStatus.AVAILABLE &&
+        (r.cleanlinessStatus === CleanlinessStatus.CLEAN ||
+          r.cleanlinessStatus === CleanlinessStatus.INSPECTED),
+    ).length;
+    const dirtyRooms = rooms.filter(
+      (r) =>
+        r.cleanlinessStatus === CleanlinessStatus.DIRTY ||
+        r.cleanlinessStatus === CleanlinessStatus.IN_CLEANING,
+    ).length;
+
+    const arrivalsToday = reservations.filter(
+      (r) => r.status === ReservationStatus.CONFIRMED && r.checkInDate === todayStr,
+    ).length;
+    const overdueArrivals = reservations.filter(
+      (r) => r.status === ReservationStatus.CONFIRMED && r.checkInDate < todayStr,
+    ).length;
+    const departuresToday = reservations.filter(
+      (r) => r.status === ReservationStatus.CHECKED_IN && r.checkOutDate === todayStr,
+    ).length;
+    const overdueDepartures = reservations.filter(
+      (r) => r.status === ReservationStatus.CHECKED_IN && r.checkOutDate < todayStr,
+    ).length;
+    const inHouseList = reservations.filter((r) => r.status === ReservationStatus.CHECKED_IN);
+    const inHouseGuestsCount = inHouseList.reduce(
+      (sum, r) => sum + Number(r.adultsCount || 0) + Number(r.childrenCount || 0),
+      0,
+    );
+
+    const openFolios = folios.filter((f) => f.status === FolioStatus.OPEN);
+    const openGuestLedgerBalance = Number(
+      openFolios.reduce((sum, f) => sum + Number(f.balanceDue || 0), 0).toFixed(2),
+    );
+
+    return {
+      todayDate: todayStr,
+      property: prop
+        ? {
+            id: prop.id,
+            name: prop.name,
+            code: prop.code,
+            address: prop.address,
+            phone: prop.phone,
+            email: prop.email,
+            currency: prop.currency || 'LKR',
+            timezone: prop.timezone || 'Asia/Colombo',
+            defaultTaxRate: Number(prop.defaultTaxRate ?? 10),
+            serviceChargeRate: Number(prop.serviceChargeRate ?? 0),
+          }
+        : null,
+      kpis: {
+        totalRooms,
+        occupiedRooms,
+        occupancyRate: totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0,
+        availableReadyRooms,
+        dirtyRooms,
+        arrivalsToday,
+        overdueArrivals,
+        departuresToday,
+        overdueDepartures,
+        inHouseReservations: inHouseList.length,
+        inHouseGuestsCount,
+        openFoliosCount: openFolios.length,
+        openGuestLedgerBalance,
+        todayChargesTotal,
+        todayPaymentsTotal,
+      },
+      reservations: enrichedReservations,
+      rooms,
+    };
+  }
+
+  async getDailyInformationSheet(
+    rawTenantId: string,
+    rawPropertyId: string,
+    dateParam?: string,
+  ) {
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+
+    const prop = await ds.getRepository(Property).findOne({
+      where: { id: propertyId, tenantId },
+    });
+    const tz = prop?.timezone || 'Asia/Colombo';
+    const todayStr = this.getPropertyDateStr(tz);
+    const reportDate =
+      dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam.trim()) ? dateParam.trim() : todayStr;
+
+    const targetMid = new Date(`${reportDate}T12:00:00Z`);
+    const windowStart = new Date(targetMid.getTime() - 48 * 3600 * 1000);
+    const windowEnd = new Date(targetMid.getTime() + 48 * 3600 * 1000);
+
+    const [rooms, reservations, folios, windowItems, windowPayments] = await Promise.all([
+      ds.getRepository(Room).find({
+        where: { tenantId, propertyId },
+        relations: { roomType: true },
+        order: { floor: 'ASC', roomNumber: 'ASC' },
+      }),
+      ds.getRepository(Reservation).find({
+        where: { tenantId, propertyId },
+        relations: { guest: true, roomType: true, room: true },
+        order: { checkInDate: 'ASC', reservationNumber: 'ASC' },
+      }),
+      ds.getRepository(GuestFolio).find({
+        where: { tenantId, propertyId },
+      }),
+      ds
+        .getRepository(FolioItem)
+        .createQueryBuilder('fi')
+        .innerJoinAndSelect('fi.folio', 'f')
+        .leftJoinAndSelect('f.reservation', 'res')
+        .leftJoinAndSelect('f.guest', 'guest')
+        .leftJoinAndSelect('f.room', 'room')
+        .where('f.tenantId = :tenantId', { tenantId })
+        .andWhere('f.propertyId = :propertyId', { propertyId })
+        .andWhere('fi.postedAt BETWEEN :start AND :end', { start: windowStart, end: windowEnd })
+        .orderBy('fi.postedAt', 'ASC')
+        .getMany(),
+      ds
+        .getRepository(FolioPayment)
+        .createQueryBuilder('fp')
+        .innerJoinAndSelect('fp.folio', 'f')
+        .leftJoinAndSelect('f.reservation', 'res')
+        .leftJoinAndSelect('f.guest', 'guest')
+        .leftJoinAndSelect('f.room', 'room')
+        .where('f.tenantId = :tenantId', { tenantId })
+        .andWhere('f.propertyId = :propertyId', { propertyId })
+        .andWhere('fp.paidAt BETWEEN :start AND :end', { start: windowStart, end: windowEnd })
+        .orderBy('fp.paidAt', 'ASC')
+        .getMany(),
+    ]);
+
+    const folioByResId = new Map<string, GuestFolio>();
+    for (const f of folios) {
+      folioByResId.set(f.reservationId, f);
+    }
+
+    const itemsOnDate = windowItems.filter(
+      (i) => this.getPropertyDateStr(tz, i.postedAt) === reportDate,
+    );
+    const paymentsOnDate = windowPayments.filter(
+      (p) => this.getPropertyDateStr(tz, p.paidAt) === reportDate,
+    );
+
+    const arrivals = reservations
+      .filter((r) => r.checkInDate === reportDate)
+      .map((r) => {
+        const f = folioByResId.get(r.id);
+        return {
+          reservationId: r.id,
+          reservationNumber: r.reservationNumber,
+          guestName: r.guest?.fullName || 'Guest',
+          phone: r.guest?.phone || '',
+          nationality: r.guest?.nationality || '',
+          passportOrId: r.guest?.passportOrId || '',
+          vipLevel: r.guest?.vipLevel || 'STANDARD',
+          roomType: r.roomType?.name || '',
+          roomNumber: r.room?.roomNumber || 'Unassigned',
+          nightsCount: r.nightsCount,
+          adultsCount: r.adultsCount,
+          childrenCount: r.childrenCount,
+          nightlyRate: Number(r.nightlyRate),
+          totalAmount: Number(r.totalAmount),
+          depositPaid: Number(r.depositPaid || 0),
+          balanceDue: f ? Number(f.balanceDue) : Number(r.totalAmount) - Number(r.depositPaid || 0),
+          source: r.source,
+          status: r.status,
+          specialRequests: r.specialRequests || '',
+        };
+      });
+
+    const departures = reservations
+      .filter(
+        (r) =>
+          (r.checkOutDate === reportDate &&
+            (r.status === ReservationStatus.CHECKED_IN ||
+              r.status === ReservationStatus.CHECKED_OUT)) ||
+          (reportDate === todayStr &&
+            r.status === ReservationStatus.CHECKED_IN &&
+            r.checkOutDate < reportDate),
+      )
+      .map((r) => {
+        const f = folioByResId.get(r.id);
+        return {
+          reservationId: r.id,
+          reservationNumber: r.reservationNumber,
+          folioNumber: f ? this.formatFolioNumber(r.reservationNumber, f.id) : '—',
+          guestName: r.guest?.fullName || 'Guest',
+          phone: r.guest?.phone || '',
+          roomNumber: r.room?.roomNumber || '—',
+          roomType: r.roomType?.name || '',
+          checkInDate: r.checkInDate,
+          checkOutDate: r.checkOutDate,
+          nightsCount: r.nightsCount,
+          totalCharges: f ? Number(f.totalCharges) : Number(r.totalAmount),
+          totalPayments: f ? Number(f.totalPayments) : Number(r.depositPaid || 0),
+          balanceDue: f ? Number(f.balanceDue) : 0,
+          folioStatus: f?.status || 'OPEN',
+          status: r.status,
+          isOverdue: r.status === ReservationStatus.CHECKED_IN && r.checkOutDate < reportDate,
+        };
+      });
+
+    const inHouse = reservations
+      .filter((r) => {
+        if (reportDate === todayStr) {
+          return r.status === ReservationStatus.CHECKED_IN;
+        }
+        return (
+          r.checkInDate <= reportDate &&
+          r.checkOutDate > reportDate &&
+          (r.status === ReservationStatus.CHECKED_IN ||
+            r.status === ReservationStatus.CHECKED_OUT)
+        );
+      })
+      .map((r) => {
+        const f = folioByResId.get(r.id);
+        return {
+          reservationId: r.id,
+          reservationNumber: r.reservationNumber,
+          folioNumber: f ? this.formatFolioNumber(r.reservationNumber, f.id) : '—',
+          roomNumber: r.room?.roomNumber || '—',
+          roomType: r.roomType?.name || '',
+          guestName: r.guest?.fullName || 'Guest',
+          phone: r.guest?.phone || '',
+          vipLevel: r.guest?.vipLevel || 'STANDARD',
+          adultsCount: r.adultsCount,
+          childrenCount: r.childrenCount,
+          checkInDate: r.checkInDate,
+          checkOutDate: r.checkOutDate,
+          nightlyRate: Number(r.nightlyRate),
+          totalCharges: f ? Number(f.totalCharges) : Number(r.totalAmount),
+          totalPayments: f ? Number(f.totalPayments) : Number(r.depositPaid || 0),
+          balanceDue: f ? Number(f.balanceDue) : 0,
+          source: r.source,
+          specialRequests: r.specialRequests || '',
+        };
+      });
+
+    let lodgingAndTaxPostedToday = 0;
+    let posChargesPostedToday = 0;
+    let inRoomExtrasPostedToday = 0;
+    let discountsAndVoidsToday = 0;
+
+    for (const item of itemsOnDate) {
+      const amt = Number(item.amount);
+      if (amt < 0 || item.referenceId?.startsWith('VOID:') || item.referenceId?.startsWith('DISC-')) {
+        discountsAndVoidsToday += amt;
+      } else if (
+        item.chargeType === FolioChargeType.ROOM_CHARGE ||
+        item.chargeType === FolioChargeType.TAX ||
+        item.referenceId?.startsWith('SVC-')
+      ) {
+        lodgingAndTaxPostedToday += amt;
+      } else if (item.chargeType === FolioChargeType.RESTAURANT_POS) {
+        posChargesPostedToday += amt;
+      } else {
+        inRoomExtrasPostedToday += amt;
+      }
+    }
+
+    const totalChargesPostedToday = Number(
+      itemsOnDate.reduce((sum, i) => sum + Number(i.amount), 0).toFixed(2),
+    );
+
+    const paymentBreakdownMap = new Map<string, { paymentMethod: string; count: number; total: number }>();
+    let totalPaymentsToday = 0;
+    let totalRefundsToday = 0;
+
+    for (const p of paymentsOnDate) {
+      const amt = Number(p.amount);
+      if (amt >= 0) totalPaymentsToday += amt;
+      else totalRefundsToday += Math.abs(amt);
+
+      const entry = paymentBreakdownMap.get(p.paymentMethod) || {
+        paymentMethod: p.paymentMethod,
+        count: 0,
+        total: 0,
+      };
+      entry.count += 1;
+      entry.total = Number((entry.total + amt).toFixed(2));
+      paymentBreakdownMap.set(p.paymentMethod, entry);
+    }
+
+    const transactionsToday = [
+      ...itemsOnDate.map((i) => ({
+        id: i.id,
+        timestamp: i.postedAt,
+        entryType:
+          i.referenceId?.startsWith('VOID:')
+            ? 'VOID'
+            : i.referenceId?.startsWith('DISC-')
+            ? 'DISCOUNT'
+            : 'CHARGE',
+        categoryOrMethod: i.chargeType,
+        roomNumber: i.folio?.room?.roomNumber || '—',
+        reservationNumber: i.folio?.reservation?.reservationNumber || '—',
+        folioNumber: this.formatFolioNumber(
+          i.folio?.reservation?.reservationNumber,
+          i.folioId,
+        ),
+        guestName: i.folio?.guest?.fullName || 'Guest',
+        description: i.description,
+        reference: i.referenceId || '—',
+        amount: Number(i.amount),
+      })),
+      ...paymentsOnDate.map((p) => ({
+        id: p.id,
+        timestamp: p.paidAt,
+        entryType: Number(p.amount) < 0 ? 'REFUND' : 'PAYMENT',
+        categoryOrMethod: p.paymentMethod,
+        roomNumber: p.folio?.room?.roomNumber || '—',
+        reservationNumber: p.folio?.reservation?.reservationNumber || '—',
+        folioNumber: this.formatFolioNumber(
+          p.folio?.reservation?.reservationNumber,
+          p.folioId,
+        ),
+        guestName: p.folio?.guest?.fullName || 'Guest',
+        description:
+          Number(p.amount) < 0 ? `Guest Refund (${p.paymentMethod})` : `Folio Payment (${p.paymentMethod})`,
+        reference: p.receiptNumber || '—',
+        amount: Number(p.amount),
+      })),
+    ].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+
+    const roomExceptions = rooms
+      .filter(
+        (r) =>
+          r.cleanlinessStatus === CleanlinessStatus.DIRTY ||
+          r.cleanlinessStatus === CleanlinessStatus.IN_CLEANING ||
+          r.status === RoomStatus.MAINTENANCE ||
+          r.status === RoomStatus.OUT_OF_SERVICE,
+      )
+      .map((r) => ({
+        id: r.id,
+        roomNumber: r.roomNumber,
+        floor: r.floor,
+        roomType: r.roomType?.name || '',
+        occupancyStatus: r.status,
+        cleanlinessStatus: r.cleanlinessStatus,
+        notes: r.notes || '',
+      }));
+
+    const totalRooms = rooms.length;
+    const inHouseRoomsCount = inHouse.length;
+    const occupiedRooms =
+      reportDate === todayStr
+        ? rooms.filter((r) => r.status === RoomStatus.OCCUPIED).length
+        : inHouseRoomsCount;
+    const inHouseRoomRevenue = inHouse.reduce((sum, s) => sum + Number(s.nightlyRate), 0);
+    const adr = inHouseRoomsCount > 0 ? Number((inHouseRoomRevenue / inHouseRoomsCount).toFixed(2)) : 0;
+    const revPar = totalRooms > 0 ? Number((inHouseRoomRevenue / totalRooms).toFixed(2)) : 0;
+
+    const openGuestLedgerBalance = Number(
+      folios
+        .filter((f) => f.status === FolioStatus.OPEN)
+        .reduce((sum, f) => sum + Number(f.balanceDue || 0), 0)
+        .toFixed(2),
+    );
+
+    return {
+      reportDate,
+      generatedAt: new Date().toISOString(),
+      property: prop
+        ? {
+            id: prop.id,
+            name: prop.name,
+            code: prop.code,
+            address: prop.address,
+            phone: prop.phone,
+            email: prop.email,
+            currency: prop.currency || 'LKR',
+            timezone: tz,
+            defaultTaxRate: Number(prop.defaultTaxRate ?? 10),
+            serviceChargeRate: Number(prop.serviceChargeRate ?? 0),
+          }
+        : null,
+      summary: {
+        totalRooms,
+        occupiedRooms,
+        availableReadyRooms: rooms.filter(
+          (r) =>
+            r.status === RoomStatus.AVAILABLE &&
+            (r.cleanlinessStatus === CleanlinessStatus.CLEAN ||
+              r.cleanlinessStatus === CleanlinessStatus.INSPECTED),
+        ).length,
+        reservedRooms: rooms.filter((r) => r.status === RoomStatus.RESERVED).length,
+        dirtyRooms: rooms.filter((r) => r.cleanlinessStatus === CleanlinessStatus.DIRTY).length,
+        inCleaningRooms: rooms.filter((r) => r.cleanlinessStatus === CleanlinessStatus.IN_CLEANING)
+          .length,
+        maintenanceRooms: rooms.filter(
+          (r) => r.status === RoomStatus.MAINTENANCE || r.status === RoomStatus.OUT_OF_SERVICE,
+        ).length,
+        occupancyRate: totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0,
+        expectedArrivalsCount: arrivals.filter(
+          (a) => a.status === ReservationStatus.CONFIRMED || a.status === ReservationStatus.CHECKED_IN,
+        ).length,
+        pendingArrivalsCount: arrivals.filter((a) => a.status === ReservationStatus.CONFIRMED)
+          .length,
+        checkedInTodayCount: arrivals.filter((a) => a.status === ReservationStatus.CHECKED_IN)
+          .length,
+        overdueArrivalsCount: reservations.filter(
+          (r) => r.status === ReservationStatus.CONFIRMED && r.checkInDate < reportDate,
+        ).length,
+        expectedDeparturesCount: departures.length,
+        pendingDeparturesCount: departures.filter(
+          (d) => d.status === ReservationStatus.CHECKED_IN,
+        ).length,
+        checkedOutTodayCount: departures.filter(
+          (d) => d.status === ReservationStatus.CHECKED_OUT,
+        ).length,
+        inHouseRoomsCount,
+        inHouseAdults: inHouse.reduce((sum, s) => sum + Number(s.adultsCount || 0), 0),
+        inHouseChildren: inHouse.reduce((sum, s) => sum + Number(s.childrenCount || 0), 0),
+        noShowCount: arrivals.filter((a) => a.status === ReservationStatus.NO_SHOW).length,
+        cancelledCount: arrivals.filter((a) => a.status === ReservationStatus.CANCELLED).length,
+        adr,
+        revPar,
+        lodgingAndTaxPostedToday: Number(lodgingAndTaxPostedToday.toFixed(2)),
+        posChargesPostedToday: Number(posChargesPostedToday.toFixed(2)),
+        inRoomExtrasPostedToday: Number(inRoomExtrasPostedToday.toFixed(2)),
+        discountsAndVoidsToday: Number(discountsAndVoidsToday.toFixed(2)),
+        totalChargesPostedToday,
+        totalPaymentsToday: Number(totalPaymentsToday.toFixed(2)),
+        totalRefundsToday: Number(totalRefundsToday.toFixed(2)),
+        netCollectionsToday: Number((totalPaymentsToday - totalRefundsToday).toFixed(2)),
+        openGuestLedgerBalance,
+      },
+      paymentBreakdown: Array.from(paymentBreakdownMap.values()),
+      sections: {
+        arrivals,
+        departures,
+        inHouse,
+        transactionsToday,
+        roomExceptions,
+      },
+    };
+  }
+
   async getFolio(rawTenantId: string, rawPropertyId: string, reservationId: string) {
     const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
@@ -758,13 +2019,76 @@ export class PmsService {
       relations: {
         guest: true,
         room: true,
-        reservation: true,
+        reservation: { roomType: true },
         items: true,
         payments: true,
       },
     });
     if (!folio) throw new NotFoundException('Folio not found for this reservation');
-    return folio;
+
+    const prop = await ds.getRepository(Property).findOne({
+      where: { id: propertyId, tenantId },
+    });
+
+    const items = [...(folio.items || [])].sort(
+      (a, b) => new Date(a.postedAt).getTime() - new Date(b.postedAt).getTime(),
+    );
+    const payments = [...(folio.payments || [])].sort(
+      (a, b) => new Date(a.paidAt).getTime() - new Date(b.paidAt).getTime(),
+    );
+
+    const voidedItemIds = items
+      .filter((i) => typeof i.referenceId === 'string' && i.referenceId.startsWith('VOID:'))
+      .map((i) => i.referenceId.slice(5));
+
+    const logs = await ds.getRepository(AuditLog).find({
+      where: {
+        tenantId,
+        propertyId,
+        entityId: In([folio.id, reservationId]),
+      },
+      order: { createdAt: 'DESC' },
+      take: 30,
+    });
+
+    const userIds = Array.from(new Set(logs.map((l) => l.userId).filter(Boolean)));
+    const userMap = new Map<string, string>();
+    if (userIds.length > 0) {
+      const users = await ds.getRepository(User).find({
+        where: { id: In(userIds) },
+      });
+      for (const u of users) {
+        userMap.set(u.id, u.fullName || u.username);
+      }
+    }
+
+    return Object.assign({}, folio, {
+      items,
+      payments,
+      folioNumber: this.formatFolioNumber(folio.reservation?.reservationNumber, folio.id),
+      voidedItemIds,
+      property: prop
+        ? {
+            id: prop.id,
+            name: prop.name,
+            code: prop.code,
+            address: prop.address,
+            phone: prop.phone,
+            email: prop.email,
+            currency: prop.currency || 'LKR',
+            timezone: prop.timezone || 'Asia/Colombo',
+            defaultTaxRate: Number(prop.defaultTaxRate ?? 10),
+            serviceChargeRate: Number(prop.serviceChargeRate ?? 0),
+          }
+        : null,
+      auditTrail: logs.map((l) => ({
+        id: l.id,
+        action: l.action,
+        details: l.details,
+        actorName: l.userId ? userMap.get(l.userId) || 'Staff' : 'System',
+        createdAt: l.createdAt,
+      })),
+    });
   }
 
   async postFolioCharge(
@@ -776,41 +2100,76 @@ export class PmsService {
       description: string;
       amount: number;
       referenceId?: string;
+      quantity?: number;
     },
+    userId?: string,
   ) {
+    if (!dto.description || !dto.description.trim()) {
+      throw new BadRequestException('Charge description is required');
+    }
+    const baseAmount = this.validatePositiveAmount(dto.amount, 'Charge amount');
+    const quantity = dto.quantity && Number(dto.quantity) > 1 ? Math.floor(Number(dto.quantity)) : 1;
+    const totalAmount = Number((baseAmount * quantity).toFixed(2));
+    const description =
+      quantity > 1 ? `${dto.description.trim()} (x${quantity})` : dto.description.trim();
+
     const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
       rawPropertyId,
     );
-    const folioRepo = ds.getRepository(GuestFolio);
-    const folio = await folioRepo.findOne({
-      where: { reservationId, tenantId, propertyId },
-    });
-    if (!folio) throw new NotFoundException('Guest folio not found');
 
-    const amount = Number(dto.amount);
-    await ds.getRepository(FolioItem).save({
-      folioId: folio.id,
-      chargeType: dto.chargeType || FolioChargeType.OTHER,
-      description: dto.description.trim(),
-      amount,
-      referenceId: dto.referenceId || undefined,
-    });
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
 
-    folio.totalCharges = Number((Number(folio.totalCharges) + amount).toFixed(2));
-    folio.balanceDue = Number(
-      (Number(folio.totalCharges) - Number(folio.totalPayments)).toFixed(2),
-    );
-    if (folio.balanceDue > 0.05 && folio.status === FolioStatus.SETTLED) {
-      folio.status = FolioStatus.OPEN;
-    }
-    const saved = await folioRepo.save(folio);
     try {
-      this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      const { folio } = await this.getLockedFolioAndCheckEditable(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservationId,
+      );
+
+      await queryRunner.manager.getRepository(FolioItem).save({
+        folioId: folio.id,
+        chargeType: dto.chargeType || FolioChargeType.OTHER,
+        description,
+        amount: totalAmount,
+        referenceId: dto.referenceId || undefined,
+      });
+
+      folio.totalCharges = Number((Number(folio.totalCharges) + totalAmount).toFixed(2));
+      this.syncFolioTotals(folio);
+      const saved = await queryRunner.manager.getRepository(GuestFolio).save(folio);
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId: userId || undefined,
+        action: 'FOLIO_CHARGE_POSTED',
+        entity: 'GuestFolio',
+        entityId: folio.id,
+        details: JSON.stringify({
+          chargeType: dto.chargeType || FolioChargeType.OTHER,
+          description,
+          amount: totalAmount,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      } catch (err) {
+        console.error('Failed to dispatch websocket event for folio charge:', err);
+      }
+      return saved;
     } catch (err) {
-      console.error('Failed to dispatch websocket event for folio charge:', err);
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
     }
-    return saved;
   }
 
   async postFolioPayment(
@@ -821,47 +2180,316 @@ export class PmsService {
       paymentMethod: string;
       amount: number;
       receiptNumber?: string;
+      referenceNumber?: string;
+      notes?: string;
     },
+    userId?: string,
   ) {
+    const amount = this.validatePositiveAmount(dto.amount, 'Payment amount');
     const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
       rawPropertyId,
     );
-    const folioRepo = ds.getRepository(GuestFolio);
-    const folio = await folioRepo.findOne({
-      where: { reservationId, tenantId, propertyId },
-    });
-    if (!folio) throw new NotFoundException('Guest folio not found');
 
-    const amount = Number(dto.amount);
-    const count = await ds
-      .getRepository(FolioPayment)
-      .createQueryBuilder('fp')
-      .innerJoin('fp.folio', 'f')
-      .where('f.tenantId = :tenantId', { tenantId })
-      .getCount();
-    const receiptNumber = dto.receiptNumber || `FOL-RCP-${(1000 + count + 1).toString()}`;
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
 
-    await ds.getRepository(FolioPayment).save({
-      folioId: folio.id,
-      paymentMethod: dto.paymentMethod || 'CARD',
-      amount,
-      receiptNumber,
-    });
-
-    folio.totalPayments = Number((Number(folio.totalPayments) + amount).toFixed(2));
-    folio.balanceDue = Number(
-      (Number(folio.totalCharges) - Number(folio.totalPayments)).toFixed(2),
-    );
-    if (folio.balanceDue <= 0.05) {
-      folio.status = FolioStatus.SETTLED;
-    }
-    const saved = await folioRepo.save(folio);
     try {
-      this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      const { folio } = await this.getLockedFolioAndCheckEditable(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservationId,
+      );
+
+      const count = await queryRunner.manager
+        .getRepository(FolioPayment)
+        .createQueryBuilder('fp')
+        .innerJoin('fp.folio', 'f')
+        .where('f.tenantId = :tenantId', { tenantId })
+        .getCount();
+
+      const baseReceipt = dto.receiptNumber || `FOL-RCP-${(1000 + count + 1).toString()}`;
+      const receiptWithRef = dto.referenceNumber?.trim()
+        ? `${baseReceipt} (${dto.referenceNumber.trim()})`.slice(0, 60)
+        : baseReceipt.slice(0, 60);
+
+      await queryRunner.manager.getRepository(FolioPayment).save({
+        folioId: folio.id,
+        paymentMethod: dto.paymentMethod || 'CARD',
+        amount,
+        receiptNumber: receiptWithRef,
+      });
+
+      folio.totalPayments = Number((Number(folio.totalPayments) + amount).toFixed(2));
+      this.syncFolioTotals(folio);
+      const saved = await queryRunner.manager.getRepository(GuestFolio).save(folio);
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId: userId || undefined,
+        action: 'FOLIO_PAYMENT_RECORDED',
+        entity: 'GuestFolio',
+        entityId: folio.id,
+        details: JSON.stringify({
+          paymentMethod: dto.paymentMethod || 'CARD',
+          amount,
+          receiptNumber: receiptWithRef,
+          notes: dto.notes?.trim() || undefined,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      } catch (err) {
+        console.error('Failed to dispatch websocket event for folio payment:', err);
+      }
+      return saved;
     } catch (err) {
-      console.error('Failed to dispatch websocket event for folio payment:', err);
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
     }
-    return saved;
+  }
+
+  async voidFolioItem(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    itemId: string,
+    reason: string,
+    userId: string,
+  ) {
+    if (!reason || !reason.trim()) {
+      throw new BadRequestException('A reason is required to void a folio charge');
+    }
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const { folio } = await this.getLockedFolioAndCheckEditable(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservationId,
+      );
+
+      const itemRepo = queryRunner.manager.getRepository(FolioItem);
+      const item = await itemRepo.findOne({ where: { id: itemId, folioId: folio.id } });
+      if (!item) throw new NotFoundException('Folio item not found');
+      if (item.referenceId?.startsWith('VOID:')) {
+        throw new BadRequestException('Cannot void a void-reversal entry');
+      }
+
+      const existingVoid = await itemRepo.findOne({
+        where: { folioId: folio.id, referenceId: `VOID:${item.id}` },
+      });
+      if (existingVoid) {
+        throw new BadRequestException('This folio item has already been voided');
+      }
+
+      const reversalAmount = Number((-Number(item.amount)).toFixed(2));
+      await itemRepo.save({
+        folioId: folio.id,
+        chargeType: item.chargeType,
+        description: `[VOID] ${item.description} — ${reason.trim()}`.slice(0, 255),
+        amount: reversalAmount,
+        referenceId: `VOID:${item.id}`,
+      });
+
+      folio.totalCharges = Number((Number(folio.totalCharges) + reversalAmount).toFixed(2));
+      this.syncFolioTotals(folio);
+      const saved = await queryRunner.manager.getRepository(GuestFolio).save(folio);
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: 'FOLIO_ITEM_VOIDED',
+        entity: 'GuestFolio',
+        entityId: folio.id,
+        details: JSON.stringify({
+          itemId: item.id,
+          originalDescription: item.description,
+          originalAmount: Number(item.amount),
+          reason: reason.trim(),
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      } catch (err) {
+        console.error('Failed to dispatch websocket event for void:', err);
+      }
+      return saved;
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  async applyFolioDiscount(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    dto: { amount: number; reason: string },
+    userId: string,
+  ) {
+    if (!dto.reason || !dto.reason.trim()) {
+      throw new BadRequestException('A reason is required for discounts or allowances');
+    }
+    const discountAmount = this.validatePositiveAmount(dto.amount, 'Discount amount');
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const { folio } = await this.getLockedFolioAndCheckEditable(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservationId,
+      );
+
+      const negativeAmount = Number((-discountAmount).toFixed(2));
+      await queryRunner.manager.getRepository(FolioItem).save({
+        folioId: folio.id,
+        chargeType: FolioChargeType.OTHER,
+        description: `[DISCOUNT / ALLOWANCE] ${dto.reason.trim()}`.slice(0, 255),
+        amount: negativeAmount,
+        referenceId: `DISC-${Date.now().toString().slice(-6)}`,
+      });
+
+      folio.totalCharges = Number((Number(folio.totalCharges) + negativeAmount).toFixed(2));
+      this.syncFolioTotals(folio);
+      const saved = await queryRunner.manager.getRepository(GuestFolio).save(folio);
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: 'FOLIO_DISCOUNT_APPLIED',
+        entity: 'GuestFolio',
+        entityId: folio.id,
+        details: JSON.stringify({
+          amount: discountAmount,
+          reason: dto.reason.trim(),
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      } catch (err) {
+        console.error('Failed to dispatch websocket event for discount:', err);
+      }
+      return saved;
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  async postFolioRefund(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    dto: { paymentMethod: string; amount: number; reason: string; referenceNumber?: string },
+    userId: string,
+  ) {
+    if (!dto.reason || !dto.reason.trim()) {
+      throw new BadRequestException('A reason is required for guest refunds');
+    }
+    const refundAmount = this.validatePositiveAmount(dto.amount, 'Refund amount');
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const { folio } = await this.getLockedFolioAndCheckEditable(
+        queryRunner.manager,
+        tenantId,
+        propertyId,
+        reservationId,
+      );
+
+      if (refundAmount > Number(folio.totalPayments) + 0.01) {
+        throw new BadRequestException('Refund amount cannot exceed total payments received');
+      }
+
+      const method = (dto.paymentMethod || 'CASH').toUpperCase();
+      const receiptBase = `REF-${Date.now().toString().slice(-6)}`;
+      const receiptNumber = dto.referenceNumber?.trim()
+        ? `${receiptBase} (${dto.referenceNumber.trim()})`.slice(0, 60)
+        : receiptBase;
+
+      await queryRunner.manager.getRepository(FolioPayment).save({
+        folioId: folio.id,
+        paymentMethod: method.startsWith('REFUND_') ? method : `REFUND_${method}`,
+        amount: Number((-refundAmount).toFixed(2)),
+        receiptNumber,
+      });
+
+      folio.totalPayments = Number((Number(folio.totalPayments) - refundAmount).toFixed(2));
+      this.syncFolioTotals(folio);
+      const saved = await queryRunner.manager.getRepository(GuestFolio).save(folio);
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: 'FOLIO_REFUND_ISSUED',
+        entity: 'GuestFolio',
+        entityId: folio.id,
+        details: JSON.stringify({
+          paymentMethod: method,
+          amount: refundAmount,
+          reason: dto.reason.trim(),
+          receiptNumber,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        this.eventsGateway.notifyFolioUpdate(propertyId, saved);
+      } catch (err) {
+        console.error('Failed to dispatch websocket event for refund:', err);
+      }
+      return saved;
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
   }
 }

@@ -71,6 +71,12 @@ export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
     category: 'PMS & Lodging',
     description: 'Guest billing folios, room charges, payments, and checkout folios',
   },
+  {
+    id: 'pms_folio_adjustments',
+    label: 'Folio Voids, Discounts & Refunds',
+    category: 'PMS & Lodging',
+    description: 'Void posted folio charges, apply discounts/allowances, and issue guest refunds',
+  },
 
   // Back-office & Management
   {
@@ -212,6 +218,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'pms_rooms',
     'pms_reservations',
     'pms_front_desk',
+    'pms_folio_adjustments',
     'inventory',
     'inventory_items',
     'purchase_orders',
@@ -244,6 +251,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'pms_rooms',
     'pms_reservations',
     'pms_front_desk',
+    'pms_folio_adjustments',
     'inventory',
     'inventory_items',
     'purchase_orders',
