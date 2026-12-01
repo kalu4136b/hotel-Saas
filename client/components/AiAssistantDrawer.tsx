@@ -170,14 +170,17 @@ export default function AiAssistantDrawer() {
   // User & RBAC Permissions State
   const [user, setUser] = useState<any>(null);
   const [tenant, setTenant] = useState<any>(null);
+  const [property, setProperty] = useState<any>(null);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
     setMounted(true);
     const u = authStorage.getUser('tenant') || authStorage.getUser();
     const t = authStorage.getTenant();
+    const p = authStorage.getProperty();
     setUser(u);
     setTenant(t);
+    setProperty(p);
 
     // Refresh modules & permissions from the server so changes made by the platform admin
     // (e.g. enabling the AI Co-Pilot module) apply without needing to log out and back in.
@@ -709,9 +712,6 @@ export default function AiAssistantDrawer() {
       return part;
     });
   };
-
-  // Read from browser storage only after mount so SSR and first client render match
-  const property = mounted ? authStorage.getProperty() : null;
 
   if (mounted && (!isModuleEnabled || !canViewAi)) {
     return null;
