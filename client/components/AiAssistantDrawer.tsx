@@ -710,7 +710,8 @@ export default function AiAssistantDrawer() {
     });
   };
 
-  const property = authStorage.getProperty();
+  // Read from browser storage only after mount so SSR and first client render match
+  const property = mounted ? authStorage.getProperty() : null;
 
   if (mounted && (!isModuleEnabled || !canViewAi)) {
     return null;

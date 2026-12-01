@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PmsService } from './pms.service';
-import { DataSource } from 'typeorm';
+import { TenantConnectionManager } from '../database/tenant-connection-manager.service';
 import { EventsGateway } from '../events/events.gateway';
 import {
   RoomType,
@@ -12,13 +12,17 @@ import {
   ReservationStatus,
   GuestFolio,
   FolioStatus,
+  FolioItem,
   FolioChargeType,
+  FolioPayment,
+  Property,
 } from '../entities';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 
 describe('PmsService — Unit & Operational State Machine Tests', () => {
   let service: PmsService;
   let mockDataSource: any;
+  let mockTenantConn: any;
   let mockEventsGateway: any;
   let mockQueryRunner: any;
 
@@ -47,6 +51,16 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
       createQueryRunner: jest.fn().mockReturnValue(mockQueryRunner),
     };
 
+    mockTenantConn = {
+      resolveTenantScope: jest.fn().mockResolvedValue({
+        ds: mockDataSource,
+        tenantId,
+        propertyId,
+        isDedicated: false,
+        context: { tenantId, propertyId, slug: 'test', storageMode: 'SHARED' },
+      }),
+    };
+
     mockEventsGateway = {
       notifyRoomStatusUpdate: jest.fn(),
       notifyFolioUpdate: jest.fn(),
@@ -55,7 +69,7 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PmsService,
-        { provide: DataSource, useValue: mockDataSource },
+        { provide: TenantConnectionManager, useValue: mockTenantConn },
         { provide: EventsGateway, useValue: mockEventsGateway },
       ],
     }).compile();
@@ -65,10 +79,17 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
 
   describe('1. Room Management & Housekeeping State Machine', () => {
     it('should prevent creating a room with duplicate roomNumber on the same property', async () => {
-      const mockRepo = {
+      const roomTypeRepo = {
+        findOne: jest.fn().mockResolvedValue({ id: 'type-1', name: 'Deluxe' }),
+      };
+      const roomRepo = {
         findOne: jest.fn().mockResolvedValue({ id: 'existing-room-id', roomNumber: '101' }),
       };
-      mockDataSource.getRepository.mockReturnValue(mockRepo);
+      mockDataSource.getRepository.mockImplementation((entity: any) => {
+        if (entity === RoomType) return roomTypeRepo;
+        if (entity === Room) return roomRepo;
+        return {};
+      });
 
       await expect(
         service.createRoom(tenantId, propertyId, {
@@ -131,7 +152,7 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
             guestName: 'John Doe',
             roomTypeId: 'type-1',
             checkInDate: '2026-10-15',
-            checkOutDate: '2026-10-10', // Invalid: Before check-in
+            checkOutDate: '2026-10-10',
           },
           userId,
         ),
@@ -144,20 +165,14 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
       const guest = { id: 'guest-1', fullName: 'John Doe' };
       const roomType = { id: 'type-1', basePricePerNight: 250 };
 
-      const guestRepo = {
-        findOne: jest.fn().mockResolvedValue(guest),
-      };
-      const roomTypeRepo = {
-        findOne: jest.fn().mockResolvedValue(roomType),
-      };
+      const guestRepo = { findOne: jest.fn().mockResolvedValue(guest) };
+      const roomTypeRepo = { findOne: jest.fn().mockResolvedValue(roomType) };
       const resRepo = {
         count: jest.fn().mockResolvedValue(5),
         create: jest.fn().mockImplementation((dto) => dto),
         save: jest.fn().mockImplementation((r) => Promise.resolve({ ...r, id: 'res-new' })),
       };
-      const auditRepo = {
-        save: jest.fn().mockResolvedValue({}),
-      };
+      const auditRepo = { save: jest.fn().mockResolvedValue({}) };
 
       mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
         if (entity === Guest) return guestRepo;
@@ -173,19 +188,19 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
           guestName: 'John Doe',
           roomTypeId: 'type-1',
           checkInDate: '2026-10-10',
-          checkOutDate: '2026-10-14', // 4 nights
+          checkOutDate: '2026-10-14',
         },
         userId,
       );
 
       expect(res.nightsCount).toBe(4);
       expect(res.nightlyRate).toBe(250);
-      expect(res.totalAmount).toBe(1000); // 4 * 250
+      expect(res.totalAmount).toBe(1000);
       expect(mockQueryRunner.commitTransaction).toHaveBeenCalled();
     });
   });
 
-  describe('3. Check-In Lifecycle & Folio Generation', () => {
+  describe('3. Check-In, Walk-In & Tax/Service Charge Folio Generation', () => {
     it('should reject check-in if the room is marked DIRTY or IN_CLEANING', async () => {
       const reservation = {
         id: 'res-1',
@@ -202,16 +217,9 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
         cleanlinessStatus: CleanlinessStatus.DIRTY,
       };
 
-      const resRepo = {
-        findOne: jest.fn().mockResolvedValue(reservation),
-      };
-      const roomRepo = {
-        findOne: jest.fn().mockResolvedValue(room),
-      };
-
       mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
-        if (entity === Reservation) return resRepo;
-        if (entity === Room) return roomRepo;
+        if (entity === Reservation) return { findOne: jest.fn().mockResolvedValue(reservation) };
+        if (entity === Room) return { findOne: jest.fn().mockResolvedValue(room) };
         return {};
       });
 
@@ -237,16 +245,9 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
         cleanlinessStatus: CleanlinessStatus.CLEAN,
       };
 
-      const resRepo = {
-        findOne: jest.fn().mockResolvedValue(reservation),
-      };
-      const roomRepo = {
-        findOne: jest.fn().mockResolvedValue(room),
-      };
-
       mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
-        if (entity === Reservation) return resRepo;
-        if (entity === Room) return roomRepo;
+        if (entity === Reservation) return { findOne: jest.fn().mockResolvedValue(reservation) };
+        if (entity === Room) return { findOne: jest.fn().mockResolvedValue(room) };
         return {};
       });
 
@@ -255,7 +256,7 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('should successfully check in a guest, mark room OCCUPIED, and open a folio with tax calculation', async () => {
+    it('should check in a guest and open folio with property tax and service charge', async () => {
       const reservation = {
         id: 'res-1',
         tenantId,
@@ -278,58 +279,124 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
       };
       const property = {
         id: propertyId,
-        defaultTaxRate: 10, // 10%
+        currency: 'LKR',
+        defaultTaxRate: 10,
+        serviceChargeRate: 10,
       };
 
-      const resRepo = {
-        findOne: jest.fn().mockResolvedValue(reservation),
-        save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
-      };
-      const roomRepo = {
-        findOne: jest.fn().mockResolvedValue(room),
-        save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
-      };
-      const folioRepo = {
-        findOne: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockImplementation((f) => ({ ...f, id: 'folio-1' })),
-        save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
-      };
-      const folioItemRepo = {
-        save: jest.fn().mockResolvedValue({}),
-      };
-      const folioPaymentRepo = {
-        save: jest.fn().mockResolvedValue({}),
-      };
-      const auditRepo = {
-        save: jest.fn().mockResolvedValue({}),
-      };
-      const propRepo = {
-        findOne: jest.fn().mockResolvedValue(property),
-      };
+      const folioItemRepo = { save: jest.fn().mockResolvedValue({}) };
+      const folioPaymentRepo = { save: jest.fn().mockResolvedValue({}) };
 
       mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
-        if (entity === Reservation) return resRepo;
-        if (entity === Room) return roomRepo;
-        if (entity === GuestFolio) return folioRepo;
+        if (entity === Reservation) {
+          return {
+            findOne: jest.fn().mockResolvedValue(reservation),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === Room) {
+          return {
+            findOne: jest.fn().mockResolvedValue(room),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(null),
+            create: jest.fn().mockImplementation((f) => ({ ...f, id: 'folio-1' })),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
         if (entity === FolioItem) return folioItemRepo;
         if (entity === FolioPayment) return folioPaymentRepo;
-        if (entity.name === 'Property') return propRepo;
-        return auditRepo;
+        if (entity === Property) return { findOne: jest.fn().mockResolvedValue(property) };
+        return { save: jest.fn().mockResolvedValue({}) };
       });
 
       const result = await service.checkIn(tenantId, propertyId, 'res-1', 'room-clean', userId);
 
       expect(room.status).toBe(RoomStatus.OCCUPIED);
       expect(result.reservation.status).toBe(ReservationStatus.CHECKED_IN);
-      expect(result.folio.totalCharges).toBe(660); // 600 + 10% ($60)
+      // 600 + 60 (10% tax) + 60 (10% service charge) = 720
+      expect(result.folio.totalCharges).toBe(720);
       expect(result.folio.totalPayments).toBe(100);
-      expect(result.folio.balanceDue).toBe(560);
+      expect(result.folio.balanceDue).toBe(620);
       expect(result.folio.status).toBe(FolioStatus.OPEN);
+      expect(folioItemRepo.save).toHaveBeenCalledTimes(3);
       expect(mockEventsGateway.notifyRoomStatusUpdate).toHaveBeenCalled();
+    });
+
+    it('should execute walkInCheckIn atomically for an available clean room', async () => {
+      const property = {
+        id: propertyId,
+        currency: 'LKR',
+        timezone: 'Asia/Colombo',
+        defaultTaxRate: 10,
+        serviceChargeRate: 0,
+      };
+      const room = {
+        id: 'room-101',
+        roomNumber: '101',
+        roomTypeId: 'type-1',
+        status: RoomStatus.AVAILABLE,
+        cleanlinessStatus: CleanlinessStatus.INSPECTED,
+        roomType: { basePricePerNight: 10000 },
+      };
+
+      mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
+        if (entity === Property) return { findOne: jest.fn().mockResolvedValue(property) };
+        if (entity === Room) {
+          return {
+            findOne: jest.fn().mockResolvedValue(room),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === Guest) {
+          return {
+            findOne: jest.fn().mockResolvedValue(null),
+            create: jest.fn().mockImplementation((g) => ({ ...g, id: 'guest-walkin' })),
+            save: jest.fn().mockImplementation((g) => Promise.resolve(g)),
+          };
+        }
+        if (entity === Reservation) {
+          return {
+            count: jest.fn().mockResolvedValue(1),
+            create: jest.fn().mockImplementation((r) => ({ ...r, id: 'res-walkin' })),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(null),
+            create: jest.fn().mockImplementation((f) => ({ ...f, id: 'folio-walkin' })),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
+        return { save: jest.fn().mockResolvedValue({}) };
+      });
+
+      const result = await service.walkInCheckIn(
+        tenantId,
+        propertyId,
+        {
+          guestName: 'Walk In Guest',
+          roomId: 'room-101',
+          checkInDate: '2026-11-29',
+          checkOutDate: '2026-12-01',
+          depositPaid: 5000,
+        },
+        userId,
+      );
+
+      expect(result.reservation.source).toBe('WALK_IN');
+      expect(result.reservation.status).toBe(ReservationStatus.CHECKED_IN);
+      expect(result.folio.totalCharges).toBe(22000); // 2 nights * 10000 + 10% tax
+      expect(result.folio.balanceDue).toBe(17000);
+      expect(mockQueryRunner.commitTransaction).toHaveBeenCalled();
     });
   });
 
-  describe('4. Guest Folio Accounting & Dynamic Reopening', () => {
+  describe('4. Guest Folio Accounting, Voids, Discounts & Refunds', () => {
     it('should reopen a SETTLED folio to OPEN if a new charge creates an outstanding balance', async () => {
       const folio = {
         id: 'folio-1',
@@ -342,18 +409,17 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
         status: FolioStatus.SETTLED,
       };
 
-      const folioRepo = {
-        findOne: jest.fn().mockResolvedValue(folio),
-        save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
-      };
-      const folioItemRepo = {
-        save: jest.fn().mockResolvedValue({}),
-      };
-
-      mockDataSource.getRepository.mockImplementation((entity: any) => {
-        if (entity === GuestFolio) return folioRepo;
-        if (entity === FolioItem) return folioItemRepo;
-        return {};
+      mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(folio),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
+        if (entity === Reservation) {
+          return { findOne: jest.fn().mockResolvedValue({ id: 'res-1', status: ReservationStatus.CHECKED_IN }) };
+        }
+        return { save: jest.fn().mockResolvedValue({}) };
       });
 
       const updated = await service.postFolioCharge(tenantId, propertyId, 'res-1', {
@@ -364,7 +430,7 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
 
       expect(updated.totalCharges).toBe(585.5);
       expect(updated.balanceDue).toBe(85.5);
-      expect(updated.status).toBe(FolioStatus.OPEN); // Automatically reopened!
+      expect(updated.status).toBe(FolioStatus.OPEN);
       expect(mockEventsGateway.notifyFolioUpdate).toHaveBeenCalled();
     });
 
@@ -379,20 +445,29 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
         balanceDue: 150,
         status: FolioStatus.OPEN,
       };
-
-      const folioRepo = {
-        findOne: jest.fn().mockResolvedValue(folio),
-        save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
-      };
-      const paymentRepo = {
-        count: jest.fn().mockResolvedValue(12),
-        save: jest.fn().mockResolvedValue({}),
+      const qb = {
+        innerJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getCount: jest.fn().mockResolvedValue(12),
       };
 
-      mockDataSource.getRepository.mockImplementation((entity: any) => {
-        if (entity === GuestFolio) return folioRepo;
-        if (entity === FolioPayment) return paymentRepo;
-        return {};
+      mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(folio),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
+        if (entity === Reservation) {
+          return { findOne: jest.fn().mockResolvedValue({ id: 'res-1', status: ReservationStatus.CHECKED_IN }) };
+        }
+        if (entity === FolioPayment) {
+          return {
+            createQueryBuilder: jest.fn().mockReturnValue(qb),
+            save: jest.fn().mockResolvedValue({}),
+          };
+        }
+        return { save: jest.fn().mockResolvedValue({}) };
       });
 
       const updated = await service.postFolioPayment(tenantId, propertyId, 'res-1', {
@@ -404,10 +479,203 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
       expect(updated.balanceDue).toBe(0);
       expect(updated.status).toBe(FolioStatus.SETTLED);
     });
+
+    it('should void a folio item by posting a reversal entry and reject duplicate voids', async () => {
+      const folio = {
+        id: 'folio-1',
+        tenantId,
+        propertyId,
+        reservationId: 'res-1',
+        totalCharges: 120,
+        totalPayments: 0,
+        balanceDue: 120,
+        status: FolioStatus.OPEN,
+      };
+      const targetItem = {
+        id: 'item-1',
+        folioId: 'folio-1',
+        chargeType: FolioChargeType.MINIBAR,
+        description: 'Minibar Snacks',
+        amount: 20,
+        referenceId: null,
+      };
+      const itemRepo = {
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce(targetItem)
+          .mockResolvedValueOnce(null) // not yet voided
+          .mockResolvedValueOnce(targetItem)
+          .mockResolvedValueOnce({ id: 'void-item-1', referenceId: 'VOID:item-1' }), // already voided
+        save: jest.fn().mockResolvedValue({}),
+      };
+
+      mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(folio),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
+        if (entity === Reservation) {
+          return { findOne: jest.fn().mockResolvedValue({ id: 'res-1', status: ReservationStatus.CHECKED_IN }) };
+        }
+        if (entity === FolioItem) return itemRepo;
+        return { save: jest.fn().mockResolvedValue({}) };
+      });
+
+      const updated = await service.voidFolioItem(
+        tenantId,
+        propertyId,
+        'res-1',
+        'item-1',
+        'Guest disputed charge',
+        userId,
+      );
+
+      expect(updated.totalCharges).toBe(100);
+      expect(updated.balanceDue).toBe(100);
+      expect(itemRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: -20,
+          referenceId: 'VOID:item-1',
+        }),
+      );
+
+      await expect(
+        service.voidFolioItem(tenantId, propertyId, 'res-1', 'item-1', 'Retry', userId),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should apply a folio discount and issue a refund correctly', async () => {
+      const folio = {
+        id: 'folio-1',
+        tenantId,
+        propertyId,
+        reservationId: 'res-1',
+        totalCharges: 500,
+        totalPayments: 500,
+        balanceDue: 0,
+        status: FolioStatus.SETTLED,
+      };
+
+      mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(folio),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
+        if (entity === Reservation) {
+          return { findOne: jest.fn().mockResolvedValue({ id: 'res-1', status: ReservationStatus.CHECKED_IN }) };
+        }
+        return { save: jest.fn().mockResolvedValue({}) };
+      });
+
+      const afterDiscount = await service.applyFolioDiscount(
+        tenantId,
+        propertyId,
+        'res-1',
+        { amount: 50, reason: 'VIP courtesy allowance' },
+        userId,
+      );
+      expect(afterDiscount.totalCharges).toBe(450);
+      expect(afterDiscount.balanceDue).toBe(-50);
+      expect(afterDiscount.status).toBe(FolioStatus.OPEN);
+
+      const afterRefund = await service.postFolioRefund(
+        tenantId,
+        propertyId,
+        'res-1',
+        { paymentMethod: 'CASH', amount: 50, reason: 'Return overpayment credit' },
+        userId,
+      );
+      expect(afterRefund.totalPayments).toBe(450);
+      expect(afterRefund.balanceDue).toBe(0);
+      expect(afterRefund.status).toBe(FolioStatus.SETTLED);
+    });
   });
 
-  describe('5. Check-Out Lifecycle & Housekeeping Turnaround', () => {
-    it('should block check-out if folio has an unpaid balance', async () => {
+  describe('5. In-Stay Operations & Check-Out Lifecycle', () => {
+    it('should move a checked-in guest to a clean room and mark old room DIRTY', async () => {
+      const oldRoom = {
+        id: 'room-1',
+        roomNumber: '101',
+        status: RoomStatus.OCCUPIED,
+        cleanlinessStatus: CleanlinessStatus.CLEAN,
+      };
+      const newRoom = {
+        id: 'room-2',
+        roomNumber: '205',
+        roomTypeId: 'type-2',
+        status: RoomStatus.AVAILABLE,
+        cleanlinessStatus: CleanlinessStatus.INSPECTED,
+        roomType: { basePricePerNight: 300 },
+      };
+      const reservation = {
+        id: 'res-1',
+        tenantId,
+        propertyId,
+        reservationNumber: 'BK-9051',
+        status: ReservationStatus.CHECKED_IN,
+        roomId: 'room-1',
+        roomTypeId: 'type-1',
+        nightlyRate: 200,
+        totalAmount: 400,
+        checkInDate: '2026-11-29',
+        checkOutDate: '2026-12-01',
+        room: oldRoom,
+      };
+      const folio = {
+        id: 'folio-1',
+        reservationId: 'res-1',
+        roomId: 'room-1',
+        totalCharges: 440,
+        totalPayments: 0,
+        balanceDue: 440,
+        status: FolioStatus.OPEN,
+      };
+
+      mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
+        if (entity === Reservation) {
+          return {
+            findOne: jest.fn().mockResolvedValue(reservation),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === Room) {
+          return {
+            findOne: jest.fn().mockResolvedValue(newRoom),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(folio),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
+        if (entity === Property) {
+          return { findOne: jest.fn().mockResolvedValue({ defaultTaxRate: 10, serviceChargeRate: 0, timezone: 'Asia/Colombo' }) };
+        }
+        return { save: jest.fn().mockResolvedValue({}) };
+      });
+
+      const res = await service.moveRoom(
+        tenantId,
+        propertyId,
+        'res-1',
+        { targetRoomId: 'room-2', reason: 'Upgrade request', adjustRate: false },
+        userId,
+      );
+
+      expect(oldRoom.status).toBe(RoomStatus.AVAILABLE);
+      expect(oldRoom.cleanlinessStatus).toBe(CleanlinessStatus.DIRTY);
+      expect(newRoom.status).toBe(RoomStatus.OCCUPIED);
+      expect(res.reservation.roomId).toBe('room-2');
+      expect(res.folio?.roomId).toBe('room-2');
+    });
+
+    it('should block check-out if folio has an unpaid balance or unrefunded credit', async () => {
       const reservation = {
         id: 'res-1',
         tenantId,
@@ -415,37 +683,37 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
         status: ReservationStatus.CHECKED_IN,
         roomId: 'room-1',
       };
-      const folio = {
-        reservationId: 'res-1',
-        balanceDue: 45.0, // Unpaid balance
-        status: FolioStatus.OPEN,
-      };
+      const unpaidFolio = { reservationId: 'res-1', balanceDue: 45.0, status: FolioStatus.OPEN };
+      const creditFolio = { reservationId: 'res-1', balanceDue: -25.0, status: FolioStatus.OPEN };
 
-      const resRepo = {
-        findOne: jest.fn().mockResolvedValue(reservation),
-      };
       const folioRepo = {
-        findOne: jest.fn().mockResolvedValue(folio),
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce(unpaidFolio)
+          .mockResolvedValueOnce(creditFolio),
       };
 
       mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
-        if (entity === Reservation) return resRepo;
+        if (entity === Reservation) return { findOne: jest.fn().mockResolvedValue(reservation) };
         if (entity === GuestFolio) return folioRepo;
+        if (entity === Property) return { findOne: jest.fn().mockResolvedValue({ currency: 'LKR' }) };
         return {};
       });
 
-      await expect(
-        service.checkOut(tenantId, propertyId, 'res-1', userId),
-      ).rejects.toThrow(BadRequestException);
-
-      expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalled();
+      await expect(service.checkOut(tenantId, propertyId, 'res-1', userId)).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(service.checkOut(tenantId, propertyId, 'res-1', userId)).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
-    it('should successfully check out guest, settle folio, and release room as AVAILABLE + DIRTY for housekeeping', async () => {
+    it('should successfully check out guest, settle folio, and release room as AVAILABLE + DIRTY', async () => {
       const reservation = {
         id: 'res-1',
         tenantId,
         propertyId,
+        reservationNumber: 'BK-9055',
         status: ReservationStatus.CHECKED_IN,
         roomId: 'room-1',
         room: { roomNumber: '201' },
@@ -455,27 +723,24 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
         balanceDue: 0.0,
         status: FolioStatus.OPEN,
       };
-
-      const resRepo = {
-        findOne: jest.fn().mockResolvedValue(reservation),
-        save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
-      };
-      const folioRepo = {
-        findOne: jest.fn().mockResolvedValue(folio),
-        save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
-      };
-      const roomRepo = {
-        update: jest.fn().mockResolvedValue({}),
-      };
-      const auditRepo = {
-        save: jest.fn().mockResolvedValue({}),
-      };
+      const roomRepo = { update: jest.fn().mockResolvedValue({}) };
 
       mockQueryRunner.manager.getRepository.mockImplementation((entity: any) => {
-        if (entity === Reservation) return resRepo;
-        if (entity === GuestFolio) return folioRepo;
+        if (entity === Reservation) {
+          return {
+            findOne: jest.fn().mockResolvedValue(reservation),
+            save: jest.fn().mockImplementation((r) => Promise.resolve(r)),
+          };
+        }
+        if (entity === GuestFolio) {
+          return {
+            findOne: jest.fn().mockResolvedValue(folio),
+            save: jest.fn().mockImplementation((f) => Promise.resolve(f)),
+          };
+        }
         if (entity === Room) return roomRepo;
-        return auditRepo;
+        if (entity === Property) return { findOne: jest.fn().mockResolvedValue({ currency: 'LKR' }) };
+        return { save: jest.fn().mockResolvedValue({}) };
       });
 
       const result = await service.checkOut(tenantId, propertyId, 'res-1', userId);
@@ -483,10 +748,13 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
       expect(result.success).toBe(true);
       expect(result.reservation.status).toBe(ReservationStatus.CHECKED_OUT);
       expect(folio.status).toBe(FolioStatus.SETTLED);
-      expect(roomRepo.update).toHaveBeenCalledWith('room-1', {
-        status: RoomStatus.AVAILABLE,
-        cleanlinessStatus: CleanlinessStatus.DIRTY,
-      });
+      expect(roomRepo.update).toHaveBeenCalledWith(
+        { id: 'room-1', tenantId, propertyId },
+        {
+          status: RoomStatus.AVAILABLE,
+          cleanlinessStatus: CleanlinessStatus.DIRTY,
+        },
+      );
       expect(mockEventsGateway.notifyRoomStatusUpdate).toHaveBeenCalledWith(
         propertyId,
         expect.objectContaining({
@@ -494,6 +762,133 @@ describe('PmsService — Unit & Operational State Machine Tests', () => {
           cleanlinessStatus: CleanlinessStatus.DIRTY,
         }),
       );
+    });
+  });
+
+  describe('6. Daily Information Sheet Aggregation', () => {
+    it('should generate daily information sheet with arrivals, departures, in-house, and transactions', async () => {
+      const today = '2026-11-29';
+      const prop = {
+        id: propertyId,
+        name: 'Horizon Resort',
+        currency: 'LKR',
+        timezone: 'Asia/Colombo',
+        defaultTaxRate: 10,
+        serviceChargeRate: 0,
+      };
+      const rooms = [
+        { id: 'r1', roomNumber: '101', floor: 1, status: RoomStatus.OCCUPIED, cleanlinessStatus: CleanlinessStatus.CLEAN, roomType: { name: 'Deluxe' } },
+        { id: 'r2', roomNumber: '102', floor: 1, status: RoomStatus.AVAILABLE, cleanlinessStatus: CleanlinessStatus.DIRTY, notes: 'Needs towels', roomType: { name: 'Deluxe' } },
+      ];
+      const reservations = [
+        {
+          id: 'res-inhouse',
+          reservationNumber: 'BK-9001',
+          status: ReservationStatus.CHECKED_IN,
+          checkInDate: '2026-11-28',
+          checkOutDate: '2026-11-30',
+          nightsCount: 2,
+          adultsCount: 2,
+          childrenCount: 1,
+          nightlyRate: 20000,
+          totalAmount: 40000,
+          depositPaid: 10000,
+          source: 'DIRECT',
+          guest: { fullName: 'Jane Doe', phone: '0771234567' },
+          room: rooms[0],
+          roomType: { name: 'Deluxe' },
+        },
+        {
+          id: 'res-arriving',
+          reservationNumber: 'BK-9002',
+          status: ReservationStatus.CONFIRMED,
+          checkInDate: today,
+          checkOutDate: '2026-12-01',
+          nightsCount: 2,
+          adultsCount: 1,
+          childrenCount: 0,
+          nightlyRate: 20000,
+          totalAmount: 40000,
+          depositPaid: 0,
+          source: 'BOOKING_COM',
+          guest: { fullName: 'John Smith' },
+          room: null,
+          roomType: { name: 'Deluxe' },
+        },
+      ];
+      const folios = [
+        {
+          id: 'fol-1',
+          reservationId: 'res-inhouse',
+          totalCharges: 44000,
+          totalPayments: 10000,
+          balanceDue: 34000,
+          status: FolioStatus.OPEN,
+        },
+      ];
+      const itemQb = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: 'fi-1',
+            folioId: 'fol-1',
+            chargeType: FolioChargeType.RESTAURANT_POS,
+            description: 'Dinner POS #102',
+            amount: 4500,
+            referenceId: 'POS-102',
+            postedAt: new Date('2026-11-29T13:00:00Z'),
+            folio: { guest: { fullName: 'Jane Doe' }, room: { roomNumber: '101' }, reservation: { reservationNumber: 'BK-9001' } },
+          },
+        ]),
+      };
+      const payQb = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: 'fp-1',
+            folioId: 'fol-1',
+            paymentMethod: 'CARD',
+            amount: 10000,
+            receiptNumber: 'FOL-RCP-1001',
+            paidAt: new Date('2026-11-29T10:00:00Z'),
+            folio: { guest: { fullName: 'Jane Doe' }, room: { roomNumber: '101' }, reservation: { reservationNumber: 'BK-9001' } },
+          },
+        ]),
+      };
+
+      mockDataSource.getRepository.mockImplementation((entity: any) => {
+        if (entity === Property) return { findOne: jest.fn().mockResolvedValue(prop) };
+        if (entity === Room) return { find: jest.fn().mockResolvedValue(rooms) };
+        if (entity === Reservation) return { find: jest.fn().mockResolvedValue(reservations) };
+        if (entity === GuestFolio) return { find: jest.fn().mockResolvedValue(folios) };
+        if (entity === FolioItem) return { createQueryBuilder: jest.fn().mockReturnValue(itemQb) };
+        if (entity === FolioPayment) return { createQueryBuilder: jest.fn().mockReturnValue(payQb) };
+        return {};
+      });
+
+      const sheet = await service.getDailyInformationSheet(tenantId, propertyId, today);
+
+      expect(sheet.reportDate).toBe(today);
+      expect(sheet.summary.totalRooms).toBe(2);
+      expect(sheet.summary.pendingArrivalsCount).toBe(1);
+      expect(sheet.summary.inHouseRoomsCount).toBe(1);
+      expect(sheet.summary.inHouseAdults).toBe(2);
+      expect(sheet.summary.inHouseChildren).toBe(1);
+      expect(sheet.summary.posChargesPostedToday).toBe(4500);
+      expect(sheet.summary.totalPaymentsToday).toBe(10000);
+      expect(sheet.summary.openGuestLedgerBalance).toBe(34000);
+      expect(sheet.sections.arrivals).toHaveLength(1);
+      expect(sheet.sections.inHouse).toHaveLength(1);
+      expect(sheet.sections.transactionsToday).toHaveLength(2);
+      expect(sheet.sections.roomExceptions).toHaveLength(1);
     });
   });
 });

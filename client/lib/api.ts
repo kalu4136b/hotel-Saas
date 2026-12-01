@@ -751,16 +751,89 @@ export const pmsApi = {
     });
   },
 
-  async checkIn(reservationId: string, roomId?: string) {
+  async getFrontDeskOverview() {
+    return apiRequest('/api/pms/front-desk/overview', { method: 'GET' });
+  },
+
+  async getDailyInformationSheet(date?: string) {
+    const query = date ? `?date=${encodeURIComponent(date)}` : '';
+    return apiRequest(`/api/pms/front-desk/daily-sheet${query}`, { method: 'GET' });
+  },
+
+  async walkInCheckIn(data: {
+    guestName: string;
+    guestEmail?: string;
+    guestPhone?: string;
+    passportOrId?: string;
+    nationality?: string;
+    roomId: string;
+    checkInDate?: string;
+    checkOutDate: string;
+    adultsCount?: number;
+    childrenCount?: number;
+    depositPaid?: number;
+    specialRequests?: string;
+  }) {
+    return apiRequest('/api/pms/front-desk/walk-in', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async checkIn(
+    reservationId: string,
+    roomId?: string,
+    guestUpdates?: {
+      passportOrId?: string;
+      nationality?: string;
+      phone?: string;
+      email?: string;
+      specialRequests?: string;
+    },
+  ) {
     return apiRequest(`/api/pms/reservations/${reservationId}/check-in`, {
       method: 'POST',
-      body: JSON.stringify({ roomId }),
+      body: JSON.stringify({ roomId, ...(guestUpdates || {}) }),
     });
   },
 
   async checkOut(reservationId: string) {
     return apiRequest(`/api/pms/reservations/${reservationId}/check-out`, {
       method: 'POST',
+    });
+  },
+
+  async moveRoom(
+    reservationId: string,
+    data: { targetRoomId: string; reason?: string; adjustRate?: boolean },
+  ) {
+    return apiRequest(`/api/pms/reservations/${reservationId}/move-room`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async adjustStayDates(
+    reservationId: string,
+    data: { checkOutDate: string; reason?: string },
+  ) {
+    return apiRequest(`/api/pms/reservations/${reservationId}/dates`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async cancelReservation(reservationId: string, reason?: string) {
+    return apiRequest(`/api/pms/reservations/${reservationId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  async markNoShow(reservationId: string, reason?: string) {
+    return apiRequest(`/api/pms/reservations/${reservationId}/no-show`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
     });
   },
 
@@ -775,6 +848,7 @@ export const pmsApi = {
       description: string;
       amount: number;
       referenceId?: string;
+      quantity?: number;
     },
   ) {
     return apiRequest(`/api/pms/folios/${reservationId}/charges`, {
@@ -789,9 +863,43 @@ export const pmsApi = {
       paymentMethod: string;
       amount: number;
       receiptNumber?: string;
+      referenceNumber?: string;
+      notes?: string;
     },
   ) {
     return apiRequest(`/api/pms/folios/${reservationId}/payments`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async voidFolioItem(reservationId: string, itemId: string, reason: string) {
+    return apiRequest(`/api/pms/folios/${reservationId}/items/${itemId}/void`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  async applyFolioDiscount(
+    reservationId: string,
+    data: { amount: number; reason: string },
+  ) {
+    return apiRequest(`/api/pms/folios/${reservationId}/discounts`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async postFolioRefund(
+    reservationId: string,
+    data: {
+      paymentMethod: string;
+      amount: number;
+      reason: string;
+      referenceNumber?: string;
+    },
+  ) {
+    return apiRequest(`/api/pms/folios/${reservationId}/refunds`, {
       method: 'POST',
       body: JSON.stringify(data),
     });

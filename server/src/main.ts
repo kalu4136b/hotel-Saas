@@ -24,11 +24,19 @@ async function bootstrap() {
     origin: [
       'http://localhost:3000',
       'http://127.0.0.1:3000',
+      // Tenant subdomains in local dev, e.g. http://myhotel.localhost:3000
+      /^http:\/\/[a-z0-9-]+\.localhost:3000$/,
       process.env.CORS_ORIGIN || 'http://localhost:3000',
     ],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'X-Tenant-Slug',
+      'X-Tenant-Id',
+    ],
   });
 
   // Global DTO Validation Pipe

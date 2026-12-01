@@ -123,13 +123,25 @@ body {
     box-shadow: none !important;
   }
 
-  /* Full Statement / Invoice Modal Formatting */
+  /* Full Statement / Daily Information Sheet Formatting */
+  main {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .lg\:ml-\[260px\] {
+    margin-left: 0 !important;
+  }
+
   .printable-statement {
     display: block !important;
     width: 100% !important;
     max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
     margin: 0 !important;
-    padding: 10mm !important;
+    padding: 8mm !important;
     border: none !important;
     box-shadow: none !important;
   }

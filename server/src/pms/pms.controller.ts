@@ -12,7 +12,7 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard, RequirePermissions } from '../auth/permissions.guard';
 import { PmsService } from './pms.service';
-import { CleanlinessStatus, RoomStatus, FolioChargeType } from '../entities';
+import { CleanlinessStatus, RoomStatus, FolioChargeType, ReservationStatus } from '../entities';
 
 @Controller('api/pms')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -194,22 +194,89 @@ export class PmsController {
     );
   }
 
-  // 5. Check-In & Check-Out
+  // 5. Check-In, Walk-In, Check-Out & In-Stay Lifecycle
+  @RequirePermissions('pms_front_desk')
+  @Get('front-desk/overview')
+  getFrontDeskOverview(@Request() req: any) {
+    return this.pmsService.getFrontDeskOverview(
+      req.user.tenantId,
+      this.getPropId(req)!,
+    );
+  }
+
+  @RequirePermissions('pms_front_desk')
+  @Get('front-desk/daily-sheet')
+  getDailyInformationSheet(
+    @Request() req: any,
+    @Query('date') date?: string,
+  ) {
+    return this.pmsService.getDailyInformationSheet(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      date,
+    );
+  }
+
+  @RequirePermissions('pms_front_desk')
+  @Post('front-desk/walk-in')
+  walkInCheckIn(
+    @Request() req: any,
+    @Body()
+    dto: {
+      guestName: string;
+      guestEmail?: string;
+      guestPhone?: string;
+      passportOrId?: string;
+      nationality?: string;
+      roomId: string;
+      checkInDate?: string;
+      checkOutDate: string;
+      adultsCount?: number;
+      childrenCount?: number;
+      depositPaid?: number;
+      specialRequests?: string;
+    },
+  ) {
+    return this.pmsService.walkInCheckIn(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      dto,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_front_desk')
   @Post('reservations/:id/check-in')
   checkIn(
     @Request() req: any,
     @Param('id') reservationId: string,
-    @Body('roomId') roomId: string,
+    @Body()
+    dto: {
+      roomId: string;
+      passportOrId?: string;
+      nationality?: string;
+      phone?: string;
+      email?: string;
+      specialRequests?: string;
+    },
   ) {
     return this.pmsService.checkIn(
       req.user.tenantId,
       this.getPropId(req)!,
       reservationId,
-      roomId,
+      dto.roomId,
       this.getUserId(req),
+      {
+        passportOrId: dto.passportOrId,
+        nationality: dto.nationality,
+        phone: dto.phone,
+        email: dto.email,
+        specialRequests: dto.specialRequests,
+      },
     );
   }
 
+  @RequirePermissions('pms_front_desk')
   @Post('reservations/:id/check-out')
   checkOut(
     @Request() req: any,
@@ -223,7 +290,74 @@ export class PmsController {
     );
   }
 
+  @RequirePermissions('pms_front_desk')
+  @Post('reservations/:id/move-room')
+  moveRoom(
+    @Request() req: any,
+    @Param('id') reservationId: string,
+    @Body() dto: { targetRoomId: string; reason?: string; adjustRate?: boolean },
+  ) {
+    return this.pmsService.moveRoom(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      dto,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_front_desk', 'pms_reservations')
+  @Patch('reservations/:id/dates')
+  adjustStayDates(
+    @Request() req: any,
+    @Param('id') reservationId: string,
+    @Body() dto: { checkOutDate: string; reason?: string },
+  ) {
+    return this.pmsService.adjustStayDates(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      dto,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_front_desk', 'pms_reservations')
+  @Post('reservations/:id/cancel')
+  cancelReservation(
+    @Request() req: any,
+    @Param('id') reservationId: string,
+    @Body('reason') reason?: string,
+  ) {
+    return this.pmsService.cancelOrNoShowReservation(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      ReservationStatus.CANCELLED,
+      reason,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_front_desk', 'pms_reservations')
+  @Post('reservations/:id/no-show')
+  markNoShow(
+    @Request() req: any,
+    @Param('id') reservationId: string,
+    @Body('reason') reason?: string,
+  ) {
+    return this.pmsService.cancelOrNoShowReservation(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      ReservationStatus.NO_SHOW,
+      reason,
+      this.getUserId(req),
+    );
+  }
+
   // 6. Folios & In-Room Charges
+  @RequirePermissions('pms_front_desk')
   @Get('folios/:reservationId')
   getFolio(
     @Request() req: any,
@@ -236,6 +370,7 @@ export class PmsController {
     );
   }
 
+  @RequirePermissions('pms_front_desk')
   @Post('folios/:reservationId/charges')
   postFolioCharge(
     @Request() req: any,
@@ -246,6 +381,7 @@ export class PmsController {
       description: string;
       amount: number;
       referenceId?: string;
+      quantity?: number;
     },
   ) {
     return this.pmsService.postFolioCharge(
@@ -253,9 +389,11 @@ export class PmsController {
       this.getPropId(req)!,
       reservationId,
       dto,
+      this.getUserId(req),
     );
   }
 
+  @RequirePermissions('pms_front_desk')
   @Post('folios/:reservationId/payments')
   postFolioPayment(
     @Request() req: any,
@@ -265,6 +403,8 @@ export class PmsController {
       paymentMethod: string;
       amount: number;
       receiptNumber?: string;
+      referenceNumber?: string;
+      notes?: string;
     },
   ) {
     return this.pmsService.postFolioPayment(
@@ -272,6 +412,63 @@ export class PmsController {
       this.getPropId(req)!,
       reservationId,
       dto,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_folio_adjustments')
+  @Post('folios/:reservationId/items/:itemId/void')
+  voidFolioItem(
+    @Request() req: any,
+    @Param('reservationId') reservationId: string,
+    @Param('itemId') itemId: string,
+    @Body('reason') reason: string,
+  ) {
+    return this.pmsService.voidFolioItem(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      itemId,
+      reason,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_folio_adjustments')
+  @Post('folios/:reservationId/discounts')
+  applyFolioDiscount(
+    @Request() req: any,
+    @Param('reservationId') reservationId: string,
+    @Body() dto: { amount: number; reason: string },
+  ) {
+    return this.pmsService.applyFolioDiscount(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      dto,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_folio_adjustments')
+  @Post('folios/:reservationId/refunds')
+  postFolioRefund(
+    @Request() req: any,
+    @Param('reservationId') reservationId: string,
+    @Body()
+    dto: {
+      paymentMethod: string;
+      amount: number;
+      reason: string;
+      referenceNumber?: string;
+    },
+  ) {
+    return this.pmsService.postFolioRefund(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      dto,
+      this.getUserId(req),
     );
   }
 }
