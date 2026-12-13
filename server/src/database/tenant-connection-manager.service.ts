@@ -30,6 +30,7 @@ export interface ResolvedTenantScope {
 export class TenantConnectionManager implements OnModuleDestroy {
   private readonly logger = new Logger(TenantConnectionManager.name);
   private readonly tenantDataSources = new Map<string, DataSource>();
+  private readonly connectingPromises = new Map<string, Promise<DataSource>>();
 
   constructor(
     private readonly defaultDataSource: DataSource,
@@ -210,43 +211,56 @@ export class TenantConnectionManager implements OnModuleDestroy {
       return existing;
     }
 
-    // Connect to dedicated isolated database
+    // Prevent race conditions when multiple concurrent requests hit an uninitialized dedicated DB
+    const pending = this.connectingPromises.get(tenantId);
+    if (pending) {
+      return pending;
+    }
+
+    // Connect to dedicated isolated database (auto-sync schema on first connect after deploy, matching app.module.ts)
     const host = context.dbHost || process.env.DB_HOST || '127.0.0.1';
     const port = context.dbPort || Number(process.env.DB_PORT) || 3306;
     const username = context.dbUser || process.env.DB_USERNAME || 'root';
     const password = context.dbPassword !== undefined ? context.dbPassword : (process.env.DB_PASSWORD || '');
     const database = context.dbName;
 
-    this.logger.log(`Connecting dedicated DataSource for tenant ${context.slug} -> DB: ${database}`);
+    this.logger.log(`Connecting & syncing dedicated DataSource for tenant ${context.slug} -> DB: ${database}`);
 
-    const dedicatedDs = new DataSource({
-      type: 'mysql',
-      host,
-      port,
-      username,
-      password,
-      database,
-      entities: tenantOperationalEntities,
-      synchronize: false,
-      logging: ['error', 'warn'],
-      extra: {
-        connectionLimit: 10,
-        waitForConnections: true,
-      },
-    });
+    const connectPromise = (async () => {
+      const dedicatedDs = new DataSource({
+        type: 'mysql',
+        host,
+        port,
+        username,
+        password,
+        database,
+        entities: tenantOperationalEntities,
+        synchronize: true,
+        logging: ['error', 'warn'],
+        extra: {
+          connectionLimit: 10,
+          waitForConnections: true,
+        },
+      });
 
-    try {
-      await dedicatedDs.initialize();
-      this.tenantDataSources.set(tenantId, dedicatedDs);
-      return dedicatedDs;
-    } catch (err: any) {
-      this.logger.error(
-        `CRITICAL: Failed to connect dedicated DB ${database} for tenant ${context.slug}: ${err.message}`,
-      );
-      throw new ServiceUnavailableException(
-        `Dedicated database "${database}" for tenant "${context.name}" is unavailable: ${err.message}`,
-      );
-    }
+      try {
+        await dedicatedDs.initialize();
+        this.tenantDataSources.set(tenantId, dedicatedDs);
+        return dedicatedDs;
+      } catch (err: any) {
+        this.logger.error(
+          `CRITICAL: Failed to connect dedicated DB ${database} for tenant ${context.slug}: ${err.message}`,
+        );
+        throw new ServiceUnavailableException(
+          `Dedicated database "${database}" for tenant "${context.name}" is unavailable: ${err.message}`,
+        );
+      } finally {
+        this.connectingPromises.delete(tenantId);
+      }
+    })();
+
+    this.connectingPromises.set(tenantId, connectPromise);
+    return connectPromise;
   }
 
   /**
