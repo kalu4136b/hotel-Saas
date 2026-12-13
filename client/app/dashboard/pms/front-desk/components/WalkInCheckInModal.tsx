@@ -2,8 +2,12 @@
 
 import React, { useState } from 'react';
 import { pmsApi } from '@/lib/api';
+import { getTenantModules } from '@/lib/permissions';
 import { UserPlus, X, Key } from 'lucide-react';
 import { FrontDeskRoom, formatMoney, getErrorMessage } from './frontDeskUtils';
+import AdditionalGuestIdsSection, {
+  AdditionalGuestIdEntry,
+} from './AdditionalGuestIdsSection';
 
 interface WalkInCheckInModalProps {
   open: boolean;
@@ -27,8 +31,15 @@ export default function WalkInCheckInModal({
     .toISOString()
     .split('T')[0];
 
+  const isSimplifiedGuestMode = getTenantModules().includes(
+    'pms_simplified_guest_ids',
+  );
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [additionalGuestIds, setAdditionalGuestIds] = useState<
+    AdditionalGuestIdEntry[]
+  >([]);
   const [form, setForm] = useState({
     guestName: '',
     guestPhone: '',
@@ -45,6 +56,15 @@ export default function WalkInCheckInModal({
   });
 
   if (!open) return null;
+
+  const handleTotalGuestsChange = (rawVal: number) => {
+    const nextTotal = Math.max(1, Math.floor(Number(rawVal) || 1));
+    setForm((prev) => ({ ...prev, adultsCount: nextTotal, childrenCount: 0 }));
+    const maxAdditional = Math.max(0, nextTotal - 1);
+    setAdditionalGuestIds((prev) =>
+      prev.length > maxAdditional ? prev.slice(0, maxAdditional) : prev,
+    );
+  };
 
   const readyRooms = rooms.filter(
     (r) =>
@@ -74,12 +94,43 @@ export default function WalkInCheckInModal({
       return;
     }
 
+    if (isSimplifiedGuestMode) {
+      if (!form.passportOrId.trim()) {
+        setError('Primary guest NIC or Passport number is required.');
+        return;
+      }
+      const totalGuests = Math.max(1, Math.floor(Number(form.adultsCount) || 1));
+      const cleanedExtras = additionalGuestIds
+        .map((item) => ({
+          idNumber: item.idNumber.trim(),
+          guestName: item.guestName?.trim() || undefined,
+        }))
+        .filter((item) => item.idNumber.length > 0);
+      if (1 + cleanedExtras.length > totalGuests) {
+        setError(
+          `You can add at most ${totalGuests} NIC / Passport entries for ${totalGuests} guests.`,
+        );
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
+      const totalGuests = Math.max(1, Math.floor(Number(form.adultsCount) || 1));
+      const cleanedExtras = additionalGuestIds
+        .map((item) => ({
+          idNumber: item.idNumber.trim(),
+          guestName: item.guestName?.trim() || undefined,
+        }))
+        .filter((item) => item.idNumber.length > 0);
+
       const res = await pmsApi.walkInCheckIn({
         ...form,
-        adultsCount: Number(form.adultsCount) || 1,
-        childrenCount: Number(form.childrenCount) || 0,
+        nationality: isSimplifiedGuestMode ? undefined : form.nationality,
+        adultsCount: totalGuests,
+        childrenCount: isSimplifiedGuestMode ? 0 : Number(form.childrenCount) || 0,
+        totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
+        additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
         depositPaid: Number(form.depositPaid) || 0,
       });
       await onSuccess(res.reservation.id);
@@ -158,27 +209,37 @@ export default function WalkInCheckInModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-[#334155] mb-1">Passport / NIC #</label>
-              <input
-                type="text"
-                value={form.passportOrId}
-                onChange={(e) => setForm({ ...form, passportOrId: e.target.value })}
-                placeholder="ID or Passport #"
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-              />
+          {isSimplifiedGuestMode ? (
+            <AdditionalGuestIdsSection
+              primaryId={form.passportOrId}
+              onPrimaryIdChange={(val) => setForm({ ...form, passportOrId: val })}
+              totalGuests={form.adultsCount}
+              additionalIds={additionalGuestIds}
+              onAdditionalIdsChange={setAdditionalGuestIds}
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Passport / NIC #</label>
+                <input
+                  type="text"
+                  value={form.passportOrId}
+                  onChange={(e) => setForm({ ...form, passportOrId: e.target.value })}
+                  placeholder="ID or Passport #"
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Nationality</label>
+                <input
+                  type="text"
+                  value={form.nationality}
+                  onChange={(e) => setForm({ ...form, nationality: e.target.value })}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-[#334155] mb-1">Nationality</label>
-              <input
-                type="text"
-                value={form.nationality}
-                onChange={(e) => setForm({ ...form, nationality: e.target.value })}
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
-              />
-            </div>
-          </div>
+          )}
 
           <div>
             <label className="block text-xs font-bold text-[#334155] mb-1">
@@ -226,39 +287,68 @@ export default function WalkInCheckInModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-[#334155] mb-1">Adults</label>
-              <input
-                type="number"
-                min="1"
-                value={form.adultsCount}
-                onChange={(e) => setForm({ ...form, adultsCount: Number(e.target.value) })}
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-              />
+          {isSimplifiedGuestMode ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">
+                  Number of Guests (People) *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={form.adultsCount}
+                  onChange={(e) => handleTotalGuestsChange(Number(e.target.value))}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.depositPaid}
+                  onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-[#334155] mb-1">Children</label>
-              <input
-                type="number"
-                min="0"
-                value={form.childrenCount}
-                onChange={(e) => setForm({ ...form, childrenCount: Number(e.target.value) })}
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-              />
+          ) : (
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Adults</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={form.adultsCount}
+                  onChange={(e) => setForm({ ...form, adultsCount: Number(e.target.value) })}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Children</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={form.childrenCount}
+                  onChange={(e) => setForm({ ...form, childrenCount: Number(e.target.value) })}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.depositPaid}
+                  onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                value={form.depositPaid}
-                onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
-              />
-            </div>
-          </div>
+          )}
 
           {selectedRoom && (
             <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between text-xs">

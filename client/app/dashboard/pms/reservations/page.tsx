@@ -3,6 +3,10 @@
 import React, { useState, useEffect } from 'react';
 import DashboardLayout from '@/components/DashboardLayout';
 import { pmsApi } from '@/lib/api';
+import { getTenantModules } from '@/lib/permissions';
+import AdditionalGuestIdsSection, {
+  AdditionalGuestIdEntry,
+} from '../front-desk/components/AdditionalGuestIdsSection';
 import {
   CalendarCheck,
   Plus,
@@ -30,8 +34,15 @@ export default function ReservationsPage() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT'>('ALL');
 
   // New Booking Modal State
+  const [isSimplifiedGuestMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return getTenantModules().includes('pms_simplified_guest_ids');
+  });
   const [newBookingModalOpen, setNewBookingModalOpen] = useState(false);
   const [creatingBooking, setCreatingBooking] = useState(false);
+  const [additionalGuestIds, setAdditionalGuestIds] = useState<
+    AdditionalGuestIdEntry[]
+  >([]);
   const [newBooking, setNewBooking] = useState({
     guestName: '',
     guestEmail: '',
@@ -48,6 +59,19 @@ export default function ReservationsPage() {
     source: 'DIRECT',
     specialRequests: '',
   });
+
+  const handleBookingTotalGuestsChange = (rawVal: number) => {
+    const nextTotal = Math.max(1, Math.floor(Number(rawVal) || 1));
+    setNewBooking((prev) => ({
+      ...prev,
+      adultsCount: nextTotal,
+      childrenCount: 0,
+    }));
+    const maxAdditional = Math.max(0, nextTotal - 1);
+    setAdditionalGuestIds((prev) =>
+      prev.length > maxAdditional ? prev.slice(0, maxAdditional) : prev,
+    );
+  };
 
   useEffect(() => {
     loadData();
@@ -76,25 +100,40 @@ export default function ReservationsPage() {
 
   const handleCreateReservation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSimplifiedGuestMode && !newBooking.passportOrId.trim()) {
+      alert('Primary guest NIC or Passport number is required.');
+      return;
+    }
     setCreatingBooking(true);
     try {
+      const totalGuests = Math.max(1, Math.floor(Number(newBooking.adultsCount) || 1));
+      const cleanedExtras = additionalGuestIds
+        .map((item) => ({
+          idNumber: item.idNumber.trim(),
+          guestName: item.guestName?.trim() || undefined,
+        }))
+        .filter((item) => item.idNumber.length > 0);
+
       await pmsApi.createReservation({
         guestName: newBooking.guestName,
         guestEmail: newBooking.guestEmail,
         guestPhone: newBooking.guestPhone,
         passportOrId: newBooking.passportOrId,
-        nationality: newBooking.nationality,
+        nationality: isSimplifiedGuestMode ? undefined : newBooking.nationality,
         roomTypeId: newBooking.roomTypeId,
         roomId: newBooking.roomId || undefined,
         checkInDate: newBooking.checkInDate,
         checkOutDate: newBooking.checkOutDate,
-        adultsCount: Number(newBooking.adultsCount),
-        childrenCount: Number(newBooking.childrenCount),
+        adultsCount: totalGuests,
+        childrenCount: isSimplifiedGuestMode ? 0 : Number(newBooking.childrenCount),
+        totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
+        additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
         depositPaid: Number(newBooking.depositPaid) || 0,
         source: newBooking.source,
         specialRequests: newBooking.specialRequests,
       });
 
+      setAdditionalGuestIds([]);
       setNewBookingModalOpen(false);
       await loadData();
     } catch (err: any) {
@@ -425,28 +464,40 @@ export default function ReservationsPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Passport / ID #</label>
-                    <input
-                      type="text"
-                      value={newBooking.passportOrId}
-                      onChange={(e) => setNewBooking({ ...newBooking, passportOrId: e.target.value })}
-                      placeholder="US-9823412"
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-                    />
+                {isSimplifiedGuestMode ? (
+                  <AdditionalGuestIdsSection
+                    primaryId={newBooking.passportOrId}
+                    onPrimaryIdChange={(val) =>
+                      setNewBooking({ ...newBooking, passportOrId: val })
+                    }
+                    totalGuests={newBooking.adultsCount}
+                    additionalIds={additionalGuestIds}
+                    onAdditionalIdsChange={setAdditionalGuestIds}
+                  />
+                ) : (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Passport / ID #</label>
+                      <input
+                        type="text"
+                        value={newBooking.passportOrId}
+                        onChange={(e) => setNewBooking({ ...newBooking, passportOrId: e.target.value })}
+                        placeholder="US-9823412"
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Nationality</label>
+                      <input
+                        type="text"
+                        value={newBooking.nationality}
+                        onChange={(e) => setNewBooking({ ...newBooking, nationality: e.target.value })}
+                        placeholder="United States"
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Nationality</label>
-                    <input
-                      type="text"
-                      value={newBooking.nationality}
-                      onChange={(e) => setNewBooking({ ...newBooking, nationality: e.target.value })}
-                      placeholder="United States"
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
-                    />
-                  </div>
-                </div>
+                )}
 
                 {/* Stay Dates */}
                 <div className="grid grid-cols-2 gap-3">
@@ -521,39 +572,69 @@ export default function ReservationsPage() {
                   </div>
                 )}
 
-                {/* Adults, Children, Deposit */}
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Adults</label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={newBooking.adultsCount}
-                      onChange={(e) => setNewBooking({ ...newBooking, adultsCount: Number(e.target.value) })}
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-                    />
+                {/* Guests / Deposit */}
+                {isSimplifiedGuestMode ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">
+                        Number of Guests (People) *
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={newBooking.adultsCount}
+                        onChange={(e) =>
+                          handleBookingTotalGuestsChange(Number(e.target.value))
+                        }
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Deposit (Rs.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={newBooking.depositPaid}
+                        onChange={(e) => setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })}
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Children</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={newBooking.childrenCount}
-                      onChange={(e) => setNewBooking({ ...newBooking, childrenCount: Number(e.target.value) })}
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-                    />
+                ) : (
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Adults</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={newBooking.adultsCount}
+                        onChange={(e) => setNewBooking({ ...newBooking, adultsCount: Number(e.target.value) })}
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Children</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={newBooking.childrenCount}
+                        onChange={(e) => setNewBooking({ ...newBooking, childrenCount: Number(e.target.value) })}
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Deposit (Rs.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={newBooking.depositPaid}
+                        onChange={(e) => setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })}
+                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Deposit (Rs.)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={newBooking.depositPaid}
-                      onChange={(e) => setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })}
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-bold text-[#334155] mb-1">Special Requests</label>

@@ -181,6 +181,8 @@ export class PmsController {
       checkOutDate: string;
       adultsCount?: number;
       childrenCount?: number;
+      totalGuests?: number;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
       source?: string;
       specialRequests?: string;
@@ -233,6 +235,8 @@ export class PmsController {
       checkOutDate: string;
       adultsCount?: number;
       childrenCount?: number;
+      totalGuests?: number;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
       specialRequests?: string;
     },
@@ -258,6 +262,7 @@ export class PmsController {
       phone?: string;
       email?: string;
       specialRequests?: string;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
     },
   ) {
     return this.pmsService.checkIn(
@@ -272,6 +277,7 @@ export class PmsController {
         phone: dto.phone,
         email: dto.email,
         specialRequests: dto.specialRequests,
+        additionalGuestIds: dto.additionalGuestIds,
       },
     );
   }

@@ -122,6 +122,9 @@ export class Reservation {
   @Column({ name: 'special_requests', type: 'text', nullable: true })
   specialRequests: string;
 
+  @Column({ name: 'additional_guest_ids', type: 'json', nullable: true })
+  additionalGuestIds?: { idNumber: string; guestName?: string }[] | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

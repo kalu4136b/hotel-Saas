@@ -70,6 +70,13 @@ export const PLATFORM_MODULES: PlatformModuleInfo[] = [
     category: 'PMS & Lodging',
     description: 'Room charges, guest invoices, folios, and deposit collection',
   },
+  {
+    id: 'pms_simplified_guest_ids',
+    label: 'Simplified Guest Count & Multi-NIC Capture',
+    category: 'PMS & Lodging',
+    description:
+      'Opt-in custom booking modal: replaces Nationality & Adults/Children with total people count, requires primary NIC/Passport, and allows adding additional guest NIC/Passports up to the guest count.',
+  },
 
   // Operations & Management
   {

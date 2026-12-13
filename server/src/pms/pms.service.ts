@@ -506,6 +506,75 @@ export class PmsService {
     return qb.getMany();
   }
 
+  private resolveSimplifiedGuestPayload(
+    modules: string[] | undefined,
+    dto: {
+      passportOrId?: string;
+      nationality?: string;
+      adultsCount?: number;
+      childrenCount?: number;
+      totalGuests?: number;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
+    },
+  ): {
+    isSimplified: boolean;
+    adultsCount: number;
+    childrenCount: number;
+    passportOrId?: string;
+    nationality?: string;
+    additionalGuestIds: { idNumber: string; guestName?: string }[] | null;
+  } {
+    const isSimplified =
+      Array.isArray(modules) && modules.includes('pms_simplified_guest_ids');
+
+    if (!isSimplified) {
+      return {
+        isSimplified: false,
+        adultsCount: Math.max(1, Number(dto.adultsCount) || 1),
+        childrenCount: Math.max(0, Number(dto.childrenCount) || 0),
+        passportOrId: dto.passportOrId?.trim() || undefined,
+        nationality: dto.nationality?.trim() || undefined,
+        additionalGuestIds: null,
+      };
+    }
+
+    const primaryId = dto.passportOrId?.trim() || '';
+    if (!primaryId) {
+      throw new BadRequestException(
+        'Primary guest NIC or Passport number is required',
+      );
+    }
+
+    const rawTotal = dto.totalGuests ?? dto.adultsCount ?? 1;
+    const totalGuests = Math.max(1, Math.floor(Number(rawTotal) || 1));
+
+    const cleanedExtras: { idNumber: string; guestName?: string }[] = Array.isArray(
+      dto.additionalGuestIds,
+    )
+      ? dto.additionalGuestIds
+          .map((item) => ({
+            idNumber: String(item?.idNumber || '').trim(),
+            guestName: item?.guestName ? String(item.guestName).trim() : undefined,
+          }))
+          .filter((item) => item.idNumber.length > 0)
+      : [];
+
+    if (1 + cleanedExtras.length > totalGuests) {
+      throw new BadRequestException(
+        `You can record at most ${totalGuests} NIC/Passport ${totalGuests === 1 ? 'entry' : 'entries'} for ${totalGuests} ${totalGuests === 1 ? 'guest' : 'guests'}`,
+      );
+    }
+
+    return {
+      isSimplified: true,
+      adultsCount: totalGuests,
+      childrenCount: 0,
+      passportOrId: primaryId,
+      nationality: undefined,
+      additionalGuestIds: cleanedExtras.length > 0 ? cleanedExtras : null,
+    };
+  }
+
   async createReservation(
     rawTenantId: string,
     rawPropertyId: string,
@@ -521,16 +590,19 @@ export class PmsService {
       checkOutDate: string;
       adultsCount?: number;
       childrenCount?: number;
+      totalGuests?: number;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
       source?: string;
       specialRequests?: string;
     },
     userId: string,
   ) {
-    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+    const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
       rawPropertyId,
     );
+    const guestConfig = this.resolveSimplifiedGuestPayload(context.modules, dto);
     const queryRunner = ds.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -552,9 +624,12 @@ export class PmsService {
           fullName: dto.guestName.trim(),
           email: dto.guestEmail?.trim() || undefined,
           phone: dto.guestPhone?.trim() || undefined,
-          passportOrId: dto.passportOrId?.trim() || undefined,
-          nationality: dto.nationality?.trim() || undefined,
+          passportOrId: guestConfig.passportOrId,
+          nationality: guestConfig.nationality,
         });
+        guest = await queryRunner.manager.getRepository(Guest).save(guest);
+      } else if (guestConfig.passportOrId && !guest.passportOrId) {
+        guest.passportOrId = guestConfig.passportOrId;
         guest = await queryRunner.manager.getRepository(Guest).save(guest);
       }
 
@@ -605,14 +680,15 @@ export class PmsService {
         checkInDate: dto.checkInDate,
         checkOutDate: dto.checkOutDate,
         nightsCount,
-        adultsCount: Number(dto.adultsCount) || 1,
-        childrenCount: Number(dto.childrenCount) || 0,
+        adultsCount: guestConfig.adultsCount,
+        childrenCount: guestConfig.childrenCount,
         nightlyRate,
         totalAmount,
         depositPaid: Number(dto.depositPaid) || 0,
         status: ReservationStatus.CONFIRMED,
         source: dto.source || 'DIRECT',
         specialRequests: dto.specialRequests || undefined,
+        additionalGuestIds: guestConfig.additionalGuestIds,
       });
 
       const savedReservation = await queryRunner.manager
@@ -666,12 +742,16 @@ export class PmsService {
       phone?: string;
       email?: string;
       specialRequests?: string;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
     },
   ) {
-    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+    const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
       rawPropertyId,
     );
+    const isSimplifiedGuestMode =
+      Array.isArray(context.modules) &&
+      context.modules.includes('pms_simplified_guest_ids');
     const queryRunner = ds.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -729,6 +809,36 @@ export class PmsService {
       }
 
       // Update optional registration verification fields on Guest & Reservation
+      if (isSimplifiedGuestMode) {
+        const effectivePrimaryId =
+          guestUpdates?.passportOrId?.trim() || reservation.guest?.passportOrId?.trim() || '';
+        if (!effectivePrimaryId) {
+          throw new BadRequestException(
+            'Primary guest NIC or Passport number is required for check-in',
+          );
+        }
+        if (guestUpdates?.additionalGuestIds !== undefined) {
+          const totalGuests = Math.max(
+            1,
+            (Number(reservation.adultsCount) || 1) + (Number(reservation.childrenCount) || 0),
+          );
+          const cleanedExtras = Array.isArray(guestUpdates.additionalGuestIds)
+            ? guestUpdates.additionalGuestIds
+                .map((item) => ({
+                  idNumber: String(item?.idNumber || '').trim(),
+                  guestName: item?.guestName ? String(item.guestName).trim() : undefined,
+                }))
+                .filter((item) => item.idNumber.length > 0)
+            : [];
+          if (1 + cleanedExtras.length > totalGuests) {
+            throw new BadRequestException(
+              `You can record at most ${totalGuests} NIC/Passport ${totalGuests === 1 ? 'entry' : 'entries'} for ${totalGuests} ${totalGuests === 1 ? 'guest' : 'guests'}`,
+            );
+          }
+          reservation.additionalGuestIds = cleanedExtras.length > 0 ? cleanedExtras : null;
+        }
+      }
+
       if (guestUpdates && reservation.guest) {
         const guest = reservation.guest;
         let guestDirty = false;
@@ -835,6 +945,8 @@ export class PmsService {
       checkOutDate: string;
       adultsCount?: number;
       childrenCount?: number;
+      totalGuests?: number;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
       specialRequests?: string;
     },
@@ -847,10 +959,11 @@ export class PmsService {
       throw new BadRequestException('A physical room must be selected for walk-in check-in');
     }
 
-    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+    const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
       rawTenantId,
       rawPropertyId,
     );
+    const guestConfig = this.resolveSimplifiedGuestPayload(context.modules, dto);
     const queryRunner = ds.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -897,14 +1010,16 @@ export class PmsService {
           fullName: dto.guestName.trim(),
           email: dto.guestEmail?.trim() || undefined,
           phone: dto.guestPhone?.trim() || undefined,
-          passportOrId: dto.passportOrId?.trim() || undefined,
-          nationality: dto.nationality?.trim() || undefined,
+          passportOrId: guestConfig.passportOrId,
+          nationality: guestConfig.nationality,
         });
       } else {
         if (dto.guestEmail?.trim()) guest.email = dto.guestEmail.trim();
         if (dto.guestPhone?.trim()) guest.phone = dto.guestPhone.trim();
-        if (dto.passportOrId?.trim()) guest.passportOrId = dto.passportOrId.trim();
-        if (dto.nationality?.trim()) guest.nationality = dto.nationality.trim();
+        if (guestConfig.passportOrId) guest.passportOrId = guestConfig.passportOrId;
+        if (!guestConfig.isSimplified && guestConfig.nationality) {
+          guest.nationality = guestConfig.nationality;
+        }
       }
       guest = await guestRepo.save(guest);
 
@@ -931,14 +1046,15 @@ export class PmsService {
           checkInDate,
           checkOutDate: dto.checkOutDate,
           nightsCount,
-          adultsCount: Number(dto.adultsCount) || 1,
-          childrenCount: Number(dto.childrenCount) || 0,
+          adultsCount: guestConfig.adultsCount,
+          childrenCount: guestConfig.childrenCount,
           nightlyRate,
           totalAmount,
           depositPaid,
           status: ReservationStatus.CHECKED_IN,
           source: 'WALK_IN',
           specialRequests: dto.specialRequests?.trim() || undefined,
+          additionalGuestIds: guestConfig.additionalGuestIds,
         }),
       );
 

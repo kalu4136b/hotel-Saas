@@ -67,6 +67,7 @@ export interface FrontDeskReservation {
   status: string;
   source: string;
   specialRequests?: string;
+  additionalGuestIds?: { idNumber: string; guestName?: string }[] | null;
   guest?: FrontDeskGuest;
   roomType?: RoomTypeInfo;
   room?: FrontDeskRoom;

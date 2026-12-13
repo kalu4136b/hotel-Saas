@@ -741,6 +741,8 @@ export const pmsApi = {
     checkOutDate: string;
     adultsCount?: number;
     childrenCount?: number;
+    totalGuests?: number;
+    additionalGuestIds?: { idNumber: string; guestName?: string }[];
     depositPaid?: number;
     source?: string;
     specialRequests?: string;
@@ -771,6 +773,8 @@ export const pmsApi = {
     checkOutDate: string;
     adultsCount?: number;
     childrenCount?: number;
+    totalGuests?: number;
+    additionalGuestIds?: { idNumber: string; guestName?: string }[];
     depositPaid?: number;
     specialRequests?: string;
   }) {
@@ -789,6 +793,7 @@ export const pmsApi = {
       phone?: string;
       email?: string;
       specialRequests?: string;
+      additionalGuestIds?: { idNumber: string; guestName?: string }[];
     },
   ) {
     return apiRequest(`/api/pms/reservations/${reservationId}/check-in`, {

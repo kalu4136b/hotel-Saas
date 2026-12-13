@@ -346,11 +346,21 @@ export default function GuestFolioModal({
                     ({folio.reservation?.nightsCount || 1} nt)
                   </span>
                 </div>
-                {(folio.guest?.phone || folio.guest?.passportOrId || folio.guest?.nationality) && (
+                {(folio.guest?.phone ||
+                  folio.guest?.passportOrId ||
+                  folio.guest?.nationality ||
+                  (folio.reservation?.additionalGuestIds &&
+                    folio.reservation.additionalGuestIds.length > 0)) && (
                   <div className="text-[11px] text-[#64748B] mt-1">
                     {[
                       folio.guest?.phone && `Tel: ${folio.guest.phone}`,
                       folio.guest?.passportOrId && `ID/Passport: ${folio.guest.passportOrId}`,
+                      ...(folio.reservation?.additionalGuestIds || []).map(
+                        (extra, idx) =>
+                          `Guest ${idx + 2} ID: ${extra.idNumber}${
+                            extra.guestName ? ` (${extra.guestName})` : ''
+                          }`,
+                      ),
                       folio.guest?.nationality && `Nationality: ${folio.guest.nationality}`,
                     ]
                       .filter(Boolean)

@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react
 import { useSearchParams } from 'next/navigation';
 import DashboardLayout from '@/components/DashboardLayout';
 import { pmsApi, authStorage } from '@/lib/api';
-import { getUserPermissions } from '@/lib/permissions';
+import { getUserPermissions, getTenantModules } from '@/lib/permissions';
 import { getSocket } from '@/lib/socket';
 import {
   Key,
@@ -30,6 +30,9 @@ import {
 import DailyInfoSheetTab from './components/DailyInfoSheetTab';
 import GuestFolioModal from './components/GuestFolioModal';
 import WalkInCheckInModal from './components/WalkInCheckInModal';
+import AdditionalGuestIdsSection, {
+  AdditionalGuestIdEntry,
+} from './components/AdditionalGuestIdsSection';
 import {
   FrontDeskOverview,
   FrontDeskReservation,
@@ -79,6 +82,11 @@ function FrontDeskContent() {
     );
   });
 
+  const [isSimplifiedGuestMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return getTenantModules().includes('pms_simplified_guest_ids');
+  });
+
   // Walk-In Modal
   const [walkInOpen, setWalkInOpen] = useState(false);
 
@@ -86,6 +94,9 @@ function FrontDeskContent() {
   const [checkInModalOpen, setCheckInModalOpen] = useState(false);
   const [selectedResForCheckIn, setSelectedResForCheckIn] =
     useState<FrontDeskReservation | null>(null);
+  const [checkInAdditionalIds, setCheckInAdditionalIds] = useState<
+    AdditionalGuestIdEntry[]
+  >([]);
   const [checkInForm, setCheckInForm] = useState({
     roomId: '',
     passportOrId: '',
@@ -170,6 +181,14 @@ function FrontDeskContent() {
       email: reservation.guest?.email || '',
       specialRequests: reservation.specialRequests || '',
     });
+    setCheckInAdditionalIds(
+      Array.isArray(reservation.additionalGuestIds)
+        ? reservation.additionalGuestIds.map((entry) => ({
+            idNumber: entry.idNumber || '',
+            guestName: entry.guestName || '',
+          }))
+        : [],
+    );
     setCheckInModalOpen(true);
   }, []);
 
@@ -265,14 +284,27 @@ function FrontDeskContent() {
       return;
     }
 
+    if (isSimplifiedGuestMode && !checkInForm.passportOrId.trim()) {
+      showToast('error', 'Primary guest NIC or Passport number is required.');
+      return;
+    }
+
     setCheckingIn(true);
     try {
+      const cleanedExtras = checkInAdditionalIds
+        .map((item) => ({
+          idNumber: item.idNumber.trim(),
+          guestName: item.guestName?.trim() || undefined,
+        }))
+        .filter((item) => item.idNumber.length > 0);
+
       await pmsApi.checkIn(selectedResForCheckIn.id, checkInForm.roomId, {
         passportOrId: checkInForm.passportOrId,
-        nationality: checkInForm.nationality,
+        nationality: isSimplifiedGuestMode ? undefined : checkInForm.nationality,
         phone: checkInForm.phone,
         email: checkInForm.email,
         specialRequests: checkInForm.specialRequests,
+        additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
       });
       setCheckInModalOpen(false);
       await fetchOverview();
@@ -1270,33 +1302,49 @@ function FrontDeskContent() {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">
-                    Passport / ID #
-                  </label>
-                  <input
-                    type="text"
-                    value={checkInForm.passportOrId}
-                    onChange={(e) =>
-                      setCheckInForm({ ...checkInForm, passportOrId: e.target.value })
-                    }
-                    placeholder="Verify at desk"
-                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
-                  />
+              {isSimplifiedGuestMode ? (
+                <AdditionalGuestIdsSection
+                  primaryId={checkInForm.passportOrId}
+                  onPrimaryIdChange={(val) =>
+                    setCheckInForm({ ...checkInForm, passportOrId: val })
+                  }
+                  totalGuests={Math.max(
+                    1,
+                    (selectedResForCheckIn.adultsCount || 1) +
+                      (selectedResForCheckIn.childrenCount || 0),
+                  )}
+                  additionalIds={checkInAdditionalIds}
+                  onAdditionalIdsChange={setCheckInAdditionalIds}
+                />
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1">
+                      Passport / ID #
+                    </label>
+                    <input
+                      type="text"
+                      value={checkInForm.passportOrId}
+                      onChange={(e) =>
+                        setCheckInForm({ ...checkInForm, passportOrId: e.target.value })
+                      }
+                      placeholder="Verify at desk"
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1">Nationality</label>
+                    <input
+                      type="text"
+                      value={checkInForm.nationality}
+                      onChange={(e) =>
+                        setCheckInForm({ ...checkInForm, nationality: e.target.value })
+                      }
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">Nationality</label>
-                  <input
-                    type="text"
-                    value={checkInForm.nationality}
-                    onChange={(e) =>
-                      setCheckInForm({ ...checkInForm, nationality: e.target.value })
-                    }
-                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
-                  />
-                </div>
-              </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
