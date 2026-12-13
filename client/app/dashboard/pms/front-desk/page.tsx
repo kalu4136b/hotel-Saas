@@ -4,7 +4,8 @@ import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react
 import { useSearchParams } from 'next/navigation';
 import DashboardLayout from '@/components/DashboardLayout';
 import { pmsApi, authStorage } from '@/lib/api';
-import { getUserPermissions, getTenantModules } from '@/lib/permissions';
+import { getUserPermissions } from '@/lib/permissions';
+import { useTenantModule } from '@/lib/useTenantModule';
 import { getSocket } from '@/lib/socket';
 import {
   Key,
@@ -82,10 +83,7 @@ function FrontDeskContent() {
     );
   });
 
-  const [isSimplifiedGuestMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return getTenantModules().includes('pms_simplified_guest_ids');
-  });
+  const isSimplifiedGuestMode = useTenantModule('pms_simplified_guest_ids');
 
   // Walk-In Modal
   const [walkInOpen, setWalkInOpen] = useState(false);

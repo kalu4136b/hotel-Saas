@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import DashboardLayout from '@/components/DashboardLayout';
 import { pmsApi } from '@/lib/api';
-import { getTenantModules } from '@/lib/permissions';
+import { useTenantModule } from '@/lib/useTenantModule';
 import AdditionalGuestIdsSection, {
   AdditionalGuestIdEntry,
 } from '../front-desk/components/AdditionalGuestIdsSection';
@@ -34,10 +34,7 @@ export default function ReservationsPage() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT'>('ALL');
 
   // New Booking Modal State
-  const [isSimplifiedGuestMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return getTenantModules().includes('pms_simplified_guest_ids');
-  });
+  const isSimplifiedGuestMode = useTenantModule('pms_simplified_guest_ids');
   const [newBookingModalOpen, setNewBookingModalOpen] = useState(false);
   const [creatingBooking, setCreatingBooking] = useState(false);
   const [additionalGuestIds, setAdditionalGuestIds] = useState<

@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { pmsApi } from '@/lib/api';
-import { getTenantModules } from '@/lib/permissions';
+import { useTenantModule } from '@/lib/useTenantModule';
 import { UserPlus, X, Key } from 'lucide-react';
 import { FrontDeskRoom, formatMoney, getErrorMessage } from './frontDeskUtils';
 import AdditionalGuestIdsSection, {
@@ -31,9 +31,7 @@ export default function WalkInCheckInModal({
     .toISOString()
     .split('T')[0];
 
-  const isSimplifiedGuestMode = getTenantModules().includes(
-    'pms_simplified_guest_ids',
-  );
+  const isSimplifiedGuestMode = useTenantModule('pms_simplified_guest_ids');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -101,6 +101,25 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               modules: profile.tenant.modules ?? (currentTenant as any).modules,
             };
             setTenant(updatedTenant);
+            try {
+              const serialized = JSON.stringify(updatedTenant);
+              if (sessionStorage.getItem('hotel_saas_tenant_tenant')) {
+                sessionStorage.setItem('hotel_saas_tenant_tenant', serialized);
+              }
+              if (localStorage.getItem('hotel_saas_tenant_tenant')) {
+                localStorage.setItem('hotel_saas_tenant_tenant', serialized);
+              }
+              if (localStorage.getItem('hotel_saas_tenant')) {
+                localStorage.setItem('hotel_saas_tenant', serialized);
+              }
+              window.dispatchEvent(
+                new CustomEvent('tenant-modules-updated', {
+                  detail: updatedTenant.modules,
+                }),
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
           }
         }
       })
