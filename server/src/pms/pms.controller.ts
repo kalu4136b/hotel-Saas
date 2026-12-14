@@ -197,7 +197,7 @@ export class PmsController {
   }
 
   // 5. Check-In, Walk-In, Check-Out & In-Stay Lifecycle
-  @RequirePermissions('pms_front_desk')
+  @RequirePermissions('pms_front_desk', 'pms_hub')
   @Get('front-desk/overview')
   getFrontDeskOverview(@Request() req: any) {
     return this.pmsService.getFrontDeskOverview(
