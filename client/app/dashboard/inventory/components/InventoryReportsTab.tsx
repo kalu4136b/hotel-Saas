@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   BarChart3,
   Printer,
@@ -13,11 +13,13 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { inventoryApi } from '@/lib/api';
+import { printA4Document } from '@/lib/print';
 
 export default function InventoryReportsTab() {
   const [activeReport, setActiveReport] = useState<'STOCK' | 'VALUATION' | 'LOW_STOCK' | 'ISSUANCE'>('STOCK');
   const [loading, setLoading] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const reportBodyRef = useRef<HTMLDivElement>(null);
 
   const [stockReportData, setStockReportData] = useState<any[]>([]);
   const [valuationData, setValuationData] = useState<any[]>([]);
@@ -52,7 +54,21 @@ export default function InventoryReportsTab() {
   }, [activeReport, categoryFilter]);
 
   const handlePrint = () => {
-    window.print();
+    const titles: Record<string, string> = {
+      STOCK: 'Inventory Stock & Valuation Ledger',
+      VALUATION: 'Inventory Asset Valuation Report',
+      LOW_STOCK: 'Low Stock & Reorder Alert Report',
+      ISSUANCE: 'Department Consumption Report',
+    };
+    void printA4Document(reportBodyRef.current, {
+      title: titles[activeReport] || 'Inventory Report',
+      subtitle:
+        activeReport === 'STOCK' || activeReport === 'LOW_STOCK'
+          ? `Category Filter: ${categoryFilter}`
+          : undefined,
+      orientation: 'landscape',
+      showHeader: true,
+    });
   };
 
   return (
@@ -114,7 +130,7 @@ export default function InventoryReportsTab() {
       </div>
 
       {/* Report Data Views */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+      <div ref={reportBodyRef} className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
         {/* REPORT 1: Stock Ledger Report */}
         {activeReport === 'STOCK' && (
           <div className="space-y-4">

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import DashboardLayout from '@/components/DashboardLayout';
 import { hrmApi } from '@/lib/api';
+import { printA4Document } from '@/lib/print';
 import {
   Users,
   Building2,
@@ -3168,7 +3169,7 @@ export default function HrmPayrollPage() {
       {/* 12. PRINTABLE PAYSLIP MODAL */}
       {selectedPayslip && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-xl bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs space-y-4 printable-statement">
+          <div id="hoteliaPayslipPrintArea" className="w-full max-w-xl bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs space-y-4 printable-statement">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-wider text-[#00C48C]">
@@ -3182,9 +3183,18 @@ export default function HrmPayrollPage() {
                   {selectedPayslip.payPeriodYear}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 print:hidden">
                 <button
-                  onClick={() => window.print()}
+                  type="button"
+                  onClick={() =>
+                    void printA4Document(
+                      document.getElementById('hoteliaPayslipPrintArea'),
+                      {
+                        title: `Employee Payslip — ${selectedPayslip.payslipNumber}`,
+                        showHeader: false,
+                      },
+                    )
+                  }
                   className="px-3 py-1.5 rounded-xl bg-[#00C48C] text-white font-bold flex items-center gap-1"
                 >
                   <Printer className="w-3.5 h-3.5" />

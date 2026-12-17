@@ -4,6 +4,7 @@
 import React, { useEffect, useState } from 'react';
 import DashboardLayout from '@/components/DashboardLayout';
 import { posApi } from '@/lib/api';
+import { getPrintPropertyContext, printThermalReceipt } from '@/lib/print';
 import {
   Receipt,
   Search,
@@ -24,6 +25,53 @@ export default function OrdersPage() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
+  const [printingBill, setPrintingBill] = useState(false);
+
+  const handlePrintOrderBill = async (order: any) => {
+    setPrintingBill(true);
+    try {
+      const ctx = getPrintPropertyContext();
+      const isPaid = order.status === 'PAID';
+      const latestPayment = Array.isArray(order.payments) ? order.payments[0] : order.payment;
+      await printThermalReceipt({
+        documentType: isPaid ? 'REPRINT' : 'GUEST_CHECK',
+        propertyName: ctx.propertyName,
+        propertyAddress: ctx.propertyAddress,
+        propertyPhone: ctx.propertyPhone,
+        propertyEmail: ctx.propertyEmail,
+        taxId: ctx.taxId,
+        receiptNumber: latestPayment?.receiptNumber || order.receiptNumber,
+        billNumber: order.bill?.billNumber || order.billNumber,
+        orderNumber: order.orderNumber,
+        tableOrArea: order.tableNumber || order.orderType,
+        orderType: order.orderType,
+        customerName: order.customerName,
+        cashierName: ctx.cashierName,
+        date: order.createdAt || new Date(),
+        currency: ctx.currency,
+        items: (order.items || []).map((item: any) => ({
+          name: item.productName,
+          quantity: Number(item.quantity),
+          unitPrice: Number(item.unitPrice),
+          total: Number(item.totalAmount),
+          notes: item.notes,
+        })),
+        subtotal: Number(order.subtotal || 0),
+        taxRate: ctx.taxRate,
+        taxAmount: Number(order.taxAmount || 0),
+        total: Number(order.totalAmount || 0),
+        paymentMethod: latestPayment?.paymentMethod || (isPaid ? 'SETTLED' : undefined),
+        amountPaid: latestPayment?.amountPaid ? Number(latestPayment.amountPaid) : undefined,
+        changeGiven: latestPayment?.changeGiven ? Number(latestPayment.changeGiven) : undefined,
+        transactionRef: latestPayment?.transactionRef,
+        footerMessage: ctx.settings.footerMessage,
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to print bill');
+    } finally {
+      setPrintingBill(false);
+    }
+  };
 
   const loadOrders = async () => {
     try {
@@ -243,11 +291,13 @@ export default function OrdersPage() {
 
             <div className="mt-5 flex gap-2">
               <button
-                onClick={() => window.print()}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-[#00C48C] hover:bg-[#00A877] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5"
+                type="button"
+                disabled={printingBill}
+                onClick={() => handlePrintOrderBill(selectedOrder)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#00C48C] hover:bg-[#00A877] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Bill</span>
+                <span>{printingBill ? 'Printing...' : 'Print 80mm Bill'}</span>
               </button>
               <button
                 onClick={() => setSelectedOrder(null)}

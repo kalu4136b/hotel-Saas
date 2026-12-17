@@ -94,9 +94,16 @@ body {
   scrollbar-width: none;
 }
 
-/* ================= PRINT STYLESHEET ================= */
+/* ================= PRINT STYLESHEET (FALLBACK ONLY) ================= */
+/* Primary thermal (80mm/58mm) and A4 document printing runs through the
+ * isolated hidden-iframe engine in client/lib/print/. These fallback rules
+ * keep browser Ctrl+P clean if triggered manually by a user. */
 @media print {
-  /* Hide application sidebar, headers, and UI chrome */
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
   aside,
   header,
   nav,
@@ -110,20 +117,10 @@ body {
     color: #000000 !important;
     padding: 0 !important;
     margin: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
-  /* Thermal Receipt Formatting (80mm width) */
-  #thermalReceipt {
-    display: block !important;
-    width: 78mm !important;
-    max-width: 78mm !important;
-    margin: 0 auto !important;
-    padding: 8px !important;
-    border: none !important;
-    box-shadow: none !important;
-  }
-
-  /* Full Statement / Daily Information Sheet Formatting */
   main {
     margin: 0 !important;
     padding: 0 !important;
@@ -134,22 +131,16 @@ body {
     margin-left: 0 !important;
   }
 
-  .printable-statement {
-    display: block !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    max-height: none !important;
-    overflow: visible !important;
-    margin: 0 !important;
-    padding: 8mm !important;
-    border: none !important;
-    box-shadow: none !important;
+  table {
+    border-collapse: collapse;
   }
 
-  .fixed.inset-0 {
-    position: static !important;
-    background: transparent !important;
-    padding: 0 !important;
-    margin: 0 !important;
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

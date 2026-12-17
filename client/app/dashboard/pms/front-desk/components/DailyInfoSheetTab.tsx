@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { pmsApi } from '@/lib/api';
+import { printA4Document } from '@/lib/print';
 import {
   Calendar,
   Printer,
@@ -39,6 +40,7 @@ export default function DailyInfoSheetTab({
   const [sheet, setSheet] = useState<DailyInformationSheet | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const sheetPrintRef = useRef<HTMLDivElement>(null);
 
   const fetchAndSetSheet = useCallback(async (dateToLoad?: string) => {
     setLoading(true);
@@ -130,7 +132,13 @@ export default function DailyInfoSheetTab({
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              void printA4Document(sheetPrintRef.current, {
+                title: `Daily Front Desk Information Sheet — ${sheet?.reportDate || selectedDate}`,
+                propertyName: sheet?.property?.name,
+                showHeader: false,
+              })
+            }
             disabled={!sheet || loading}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0F172A] text-xs font-bold shadow-2xs disabled:opacity-50"
           >
@@ -152,7 +160,7 @@ export default function DailyInfoSheetTab({
           Compiling hotel daily information sheet...
         </div>
       ) : sheet ? (
-        <div className="printable-statement space-y-5 bg-white rounded-2xl border border-[#E2E8F0] p-6 shadow-xs print:border-none print:shadow-none print:p-0">
+        <div ref={sheetPrintRef} className="printable-statement space-y-5 bg-white rounded-2xl border border-[#E2E8F0] p-6 shadow-xs print:border-none print:shadow-none print:p-0">
           {/* Masthead */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-[#E2E8F0]">
             <div>

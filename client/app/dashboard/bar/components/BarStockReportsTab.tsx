@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { barApi } from '@/lib/api';
+import { printA4Document } from '@/lib/print';
 import {
   DollarSign,
   TrendingUp,
@@ -32,6 +33,7 @@ interface BarStockReportsTabProps {
 export default function BarStockReportsTab({ categories }: BarStockReportsTabProps) {
   const [subTab, setSubTab] = useState<'VALUATION' | 'RUNWAY' | 'SHRINKAGE' | 'REQUISITION'>('VALUATION');
   const [loading, setLoading] = useState(true);
+  const requisitionPrintRef = useRef<HTMLDivElement>(null);
 
   // Filters
   const [selectedCategory, setSelectedCategory] = useState('ALL');
@@ -154,7 +156,12 @@ export default function BarStockReportsTab({ categories }: BarStockReportsTabPro
   };
 
   const printRequisitionSheet = () => {
-    window.print();
+    void printA4Document(requisitionPrintRef.current, {
+      title: 'Bar Beverage Replenishment & Purchase Requisition',
+      subtitle: `Category: ${selectedCategory}`,
+      orientation: 'landscape',
+      showHeader: true,
+    });
   };
 
   return (
@@ -771,7 +778,7 @@ export default function BarStockReportsTab({ categories }: BarStockReportsTabPro
       {/* 4. PAR REORDER REQUISITION SHEET                                */}
       {/* ============================================================== */}
       {subTab === 'REQUISITION' && (
-        <div className="space-y-6">
+        <div ref={requisitionPrintRef} className="space-y-6">
           {/* Header Summary */}
           <div className="bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] rounded-2xl border border-[#FDE68A] p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>

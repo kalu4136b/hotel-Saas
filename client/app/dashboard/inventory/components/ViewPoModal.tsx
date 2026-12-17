@@ -1,7 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import { X, Printer, Download, CheckCircle, Clock, AlertTriangle, FileText, PackageCheck } from 'lucide-react';
+import { printA4Document } from '@/lib/print';
 
 interface ViewPoModalProps {
   isOpen: boolean;
@@ -20,10 +21,15 @@ export default function ViewPoModal({
   onCancelPo,
   onOpenGrnModal,
 }: ViewPoModalProps) {
+  const printRef = useRef<HTMLDivElement>(null);
   if (!isOpen || !po) return null;
 
   const handlePrint = () => {
-    window.print();
+    void printA4Document(printRef.current, {
+      title: `Purchase Order — ${po.poNumber}`,
+      subtitle: `Supplier: ${po.supplier?.name || 'Supplier'} · Status: ${po.status}`,
+      showHeader: true,
+    });
   };
 
   const getStatusBadge = (status: string) => {
@@ -45,7 +51,7 @@ export default function ViewPoModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 my-8">
+      <div ref={printRef} className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 my-8">
         <div className="flex items-center justify-between pb-4 border-b border-slate-100">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-2xl bg-sky-50 text-sky-600">
@@ -211,7 +217,7 @@ export default function ViewPoModal({
           )}
 
           {/* Action Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 print:hidden">
             <div className="text-[11px] text-slate-400">
               Status updates automatically as shipments are received via GRN.
             </div>

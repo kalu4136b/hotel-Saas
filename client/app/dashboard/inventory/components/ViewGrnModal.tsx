@@ -1,7 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import { X, Printer, PackageCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { printA4Document } from '@/lib/print';
 
 interface ViewGrnModalProps {
   isOpen: boolean;
@@ -10,15 +11,20 @@ interface ViewGrnModalProps {
 }
 
 export default function ViewGrnModal({ isOpen, onClose, grn }: ViewGrnModalProps) {
+  const printRef = useRef<HTMLDivElement>(null);
   if (!isOpen || !grn) return null;
 
   const handlePrint = () => {
-    window.print();
+    void printA4Document(printRef.current, {
+      title: `Goods Received Note — ${grn.grnNumber}`,
+      subtitle: `Supplier: ${grn.supplier?.name || 'Supplier'} · PO: ${grn.purchaseOrder?.poNumber || grn.purchaseOrderId || 'N/A'}`,
+      showHeader: true,
+    });
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 my-8">
+      <div ref={printRef} className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 my-8">
         <div className="flex items-center justify-between pb-4 border-b border-slate-100">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-2xl bg-emerald-50 text-emerald-600">

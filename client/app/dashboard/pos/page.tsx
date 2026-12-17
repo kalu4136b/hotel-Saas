@@ -6,6 +6,12 @@ import { useSearchParams } from 'next/navigation';
 import DashboardLayout from '@/components/DashboardLayout';
 import { posApi, pmsApi, authStorage } from '@/lib/api';
 import {
+  printThermalReceipt,
+  getPrintPropertyContext,
+  getPrinterSettings,
+  ThermalReceiptData,
+} from '@/lib/print';
+import {
   UtensilsCrossed,
   Search,
   Plus,
@@ -58,8 +64,10 @@ function POSTerminalContent() {
   const [activeOrder, setActiveOrder] = useState<any>(null);
   const [activeBill, setActiveBill] = useState<any>(null);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [guestCheckModalOpen, setGuestCheckModalOpen] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [settledPayment, setSettledPayment] = useState<any>(null);
+  const [printingDoc, setPrintingDoc] = useState(false);
 
   // Payment Form State
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'ROOM_CHARGE'>('CASH');
@@ -313,8 +321,12 @@ function POSTerminalContent() {
   };
 
   // 3. Generate Bill
-  const handleGenerateBill = async () => {
+  const handleGenerateBill = async (openPreview = false) => {
     if (!activeOrder) return;
+    if (activeBill && openPreview) {
+      setGuestCheckModalOpen(true);
+      return activeBill;
+    }
     setProcessing(true);
     setFeedbackMsg(null);
     try {
@@ -326,6 +338,9 @@ function POSTerminalContent() {
         type: 'success',
         text: `Bill ${bill.billNumber} generated (Rs. ${Number(bill.grandTotal).toLocaleString('en-LK', { minimumFractionDigits: 2 })}). Ready for payment.`,
       });
+      if (openPreview) {
+        setGuestCheckModalOpen(true);
+      }
       return bill;
     } catch (err: any) {
       setFeedbackMsg({
@@ -334,6 +349,96 @@ function POSTerminalContent() {
       });
     } finally {
       setProcessing(false);
+    }
+  };
+
+  // Build standardized thermal receipt / guest check payload
+  const buildThermalPayload = (
+    documentType: 'RECEIPT' | 'GUEST_CHECK',
+    overridePayment?: any,
+    overrideOrder?: any,
+  ): ThermalReceiptData => {
+    const ctx = getPrintPropertyContext();
+    const ord = overrideOrder || activeOrder;
+    const pay = overridePayment || settledPayment;
+    const matchedTable = tables.find((t) => t.id === selectedTableId);
+    const tableOrArea =
+      ord?.tableNumber ||
+      (matchedTable ? `Table ${matchedTable.tableNumber}` : undefined) ||
+      ord?.orderType ||
+      orderType;
+
+    const lineItems =
+      cart.length > 0
+        ? cart.map((i) => ({
+            name: i.productName,
+            quantity: i.quantity,
+            unitPrice: Number(i.price),
+            total: Number(i.price) * i.quantity,
+            notes: i.notes,
+          }))
+        : (ord?.items || []).map((i: any) => ({
+            name: i.productName,
+            quantity: Number(i.quantity),
+            unitPrice: Number(i.unitPrice || i.price || 0),
+            total: Number(i.totalAmount || Number(i.unitPrice || 0) * Number(i.quantity || 1)),
+            notes: i.notes,
+          }));
+
+    const finalTotal =
+      documentType === 'RECEIPT' && pay?.amountPaid !== undefined
+        ? Number(activeBill?.grandTotal || total)
+        : Number(activeBill?.grandTotal || total);
+
+    return {
+      documentType,
+      propertyName: ctx.propertyName,
+      propertyAddress: ctx.propertyAddress,
+      propertyPhone: ctx.propertyPhone,
+      propertyEmail: ctx.propertyEmail,
+      taxId: ctx.taxId,
+      receiptNumber: pay?.receiptNumber,
+      billNumber: activeBill?.billNumber,
+      orderNumber: ord?.orderNumber,
+      tableOrArea,
+      orderType: ord?.orderType || orderType,
+      customerName: customerName || ord?.customerName,
+      cashierName: ctx.cashierName,
+      date: pay?.createdAt || new Date(),
+      currency: ctx.currency,
+      items: lineItems,
+      subtotal,
+      taxRate: ctx.taxRate,
+      taxAmount: tax,
+      total: finalTotal,
+      paymentMethod: pay?.paymentMethod,
+      amountPaid: pay?.amountPaid !== undefined ? Number(pay.amountPaid) : undefined,
+      changeGiven: pay?.changeGiven !== undefined ? Number(pay.changeGiven) : undefined,
+      transactionRef: pay?.transactionRef,
+      cardLast4: pay?.paymentMethod === 'CARD' ? cardLast4 || undefined : undefined,
+      footerMessage: ctx.settings.footerMessage,
+    };
+  };
+
+  const handlePrintThermal = async (
+    documentType: 'RECEIPT' | 'GUEST_CHECK',
+    overridePayment?: any,
+    overrideOrder?: any,
+  ) => {
+    setPrintingDoc(true);
+    try {
+      const payload = buildThermalPayload(documentType, overridePayment, overrideOrder);
+      const res = await printThermalReceipt(payload);
+      if (res.fallbackUsed && res.message) {
+        setFeedbackMsg({ type: 'success', text: res.message });
+      }
+    } catch (err: any) {
+      setFeedbackMsg({
+        type: 'error',
+        text: err?.message || 'Failed to print thermal bill',
+      });
+    } finally {
+      setPrintingDoc(false);
     }
   };
 
@@ -382,6 +487,7 @@ function POSTerminalContent() {
       setSettledPayment(result.payment);
       setActiveOrder(result.order);
       setPaymentModalOpen(false);
+      setGuestCheckModalOpen(false);
       setReceiptModalOpen(true);
       setFeedbackMsg({
         type: 'success',
@@ -392,6 +498,11 @@ function POSTerminalContent() {
       });
       // Refresh tables to show freed table
       posApi.getTables().then(setTables);
+
+      // Optional auto-print receipt on settlement
+      if (getPrinterSettings().autoPrintOnSettle) {
+        void handlePrintThermal('RECEIPT', result.payment, result.order);
+      }
     } catch (err: any) {
       alert(err.message || 'Payment processing failed');
     } finally {
@@ -795,12 +906,12 @@ function POSTerminalContent() {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={handleGenerateBill}
+                    onClick={() => handleGenerateBill(true)}
                     disabled={processing || activeOrder.status === 'PAID'}
                     className="py-2.5 px-3 rounded-xl border border-[#0284C7] bg-[#F0F9FF] text-[#0284C7] text-xs font-bold hover:bg-[#0284C7] hover:text-white transition-all flex items-center justify-center gap-1.5"
                   >
                     <Receipt className="w-3.5 h-3.5" />
-                    <span>{activeBill ? 'View Bill' : 'Generate Bill'}</span>
+                    <span>{activeBill ? 'View / Print Bill' : 'Generate Bill'}</span>
                   </button>
 
                   <button
@@ -1007,53 +1118,184 @@ function POSTerminalContent() {
         </div>
       )}
 
-      {/* ================= PRINTABLE RECEIPT MODAL ================= */}
-      {receiptModalOpen && settledPayment && (
+      {/* ================= PRE-SETTLEMENT GUEST CHECK MODAL ================= */}
+      {guestCheckModalOpen && activeOrder && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale text-center">
-            {/* Printable Receipt Area */}
-            <div id="thermalReceipt" className="p-4 bg-white text-[#0F172A] font-mono text-xs">
-              <div className="font-extrabold text-base mb-1 uppercase tracking-wider">
-                {authStorage.getProperty()?.name || 'GRAND HORIZON RESORT & SPA'}
-              </div>
-              <div className="text-[10px] text-[#64748B] mb-3">
-                TAX INVOICE / RECEIPT
-              </div>
-              <div className="text-[11px] border-b border-dashed border-[#E2E8F0] pb-2 text-left space-y-0.5">
-                <div>Receipt: {settledPayment.receiptNumber}</div>
-                <div>Order: {activeOrder?.orderNumber}</div>
-                <div>
-                  Table / Area:{' '}
-                  {activeOrder?.tableNumber || activeOrder?.orderType}
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
+                80mm Guest Check Preview
+              </span>
+              <button
+                type="button"
+                onClick={() => setGuestCheckModalOpen(false)}
+                className="text-[#94A3B8] hover:text-[#0F172A]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 bg-[#FAFAFA] border border-dashed border-[#CBD5E1] rounded-2xl text-[#0F172A] font-mono text-xs text-left">
+              <div className="text-center mb-2">
+                <div className="font-extrabold text-sm uppercase tracking-wider">
+                  {getPrintPropertyContext().propertyName}
                 </div>
-                <div>Date: {new Date().toLocaleString()}</div>
+                <div className="text-[10px] font-bold border-y border-black/30 inline-block px-2 py-0.5 mt-1">
+                  GUEST CHECK / PRO-FORMA BILL
+                </div>
+              </div>
+              <div className="text-[11px] border-b border-dashed border-[#CBD5E1] pb-2 space-y-0.5">
+                {activeBill?.billNumber && (
+                  <div className="flex justify-between">
+                    <span>Bill #:</span>
+                    <span className="font-bold">{activeBill.billNumber}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span>Order #:</span>
+                  <span className="font-bold">{activeOrder.orderNumber}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Table / Area:</span>
+                  <span>{activeOrder.tableNumber || activeOrder.orderType}</span>
+                </div>
               </div>
 
-              <div className="divide-y divide-dashed divide-[#E2E8F0] my-2 text-left">
+              <div className="divide-y divide-dashed divide-[#CBD5E1] my-2">
                 {cart.map((i) => (
-                  <div key={i.productId} className="py-1 flex justify-between">
+                  <div key={i.productId} className="py-1 flex justify-between gap-2">
                     <span>
                       {i.quantity}x {i.productName}
                     </span>
-                    <span>Rs. {(i.price * i.quantity).toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
+                    <span className="shrink-0">
+                      Rs. {(i.price * i.quantity).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                    </span>
                   </div>
                 ))}
               </div>
 
-              <div className="border-t border-dashed border-[#E2E8F0] pt-2 text-left text-xs space-y-1">
+              <div className="border-t border-dashed border-[#CBD5E1] pt-2 space-y-1">
                 <div className="flex justify-between">
                   <span>Subtotal:</span>
                   <span>Rs. {subtotal.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>VAT (10%):</span>
+                  <span>VAT ({getPrintPropertyContext().taxRate}%):</span>
                   <span>Rs. {tax.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
                 </div>
-                <div className="flex justify-between font-bold text-sm pt-1">
-                  <span>TOTAL PAID:</span>
-                  <span>Rs. {settledPayment.amountPaid.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
+                <div className="flex justify-between font-bold text-sm pt-1 border-t border-black/40">
+                  <span>TOTAL DUE:</span>
+                  <span>Rs. {total.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
                 </div>
-                <div className="flex justify-between text-[11px] text-[#64748B]">
+              </div>
+            </div>
+
+            <div className="flex gap-2.5 mt-4">
+              <button
+                type="button"
+                disabled={printingDoc}
+                onClick={() => handlePrintThermal('GUEST_CHECK')}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <Printer className="w-4 h-4" />
+                <span>{printingDoc ? 'Printing...' : 'Print Guest Check'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGuestCheckModalOpen(false);
+                  openPaymentModal();
+                }}
+                className="py-2.5 px-4 rounded-xl bg-[#00C48C] hover:bg-[#00A877] text-white text-xs font-bold"
+              >
+                Settle
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= PRINTABLE RECEIPT MODAL ================= */}
+      {receiptModalOpen && settledPayment && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale text-center">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#00C48C]">
+                {getPrinterSettings().paperWidth} Thermal Receipt Preview
+              </span>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#475569]">
+                {getPrinterSettings().mode === 'BROWSER_IFRAME'
+                  ? 'Isolated Print'
+                  : getPrinterSettings().mode === 'WEB_USB'
+                  ? 'Direct USB ESC/POS'
+                  : 'Direct Serial ESC/POS'}
+              </span>
+            </div>
+
+            {/* On-Screen Receipt Preview */}
+            <div id="thermalReceipt" className="p-4 bg-[#FAFAFA] border border-dashed border-[#CBD5E1] rounded-2xl text-[#0F172A] font-mono text-xs">
+              <div className="font-extrabold text-base mb-0.5 uppercase tracking-wider">
+                {getPrintPropertyContext().propertyName}
+              </div>
+              {getPrintPropertyContext().propertyAddress && (
+                <div className="text-[10px] text-[#64748B]">
+                  {getPrintPropertyContext().propertyAddress}
+                </div>
+              )}
+              {getPrintPropertyContext().propertyPhone && (
+                <div className="text-[10px] text-[#64748B]">
+                  Tel: {getPrintPropertyContext().propertyPhone}
+                </div>
+              )}
+              <div className="text-[10px] font-bold text-[#0F172A] my-2 border-y border-black/30 inline-block px-2 py-0.5">
+                {getPrinterSettings().headerSubtitle || 'TAX INVOICE / RECEIPT'}
+              </div>
+              <div className="text-[11px] border-b border-dashed border-[#CBD5E1] pb-2 text-left space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Receipt #:</span>
+                  <span className="font-bold">{settledPayment.receiptNumber}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Order #:</span>
+                  <span className="font-bold">{activeOrder?.orderNumber}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Table / Area:</span>
+                  <span>{activeOrder?.tableNumber || activeOrder?.orderType}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Date:</span>
+                  <span>{new Date().toLocaleString()}</span>
+                </div>
+              </div>
+
+              <div className="divide-y divide-dashed divide-[#CBD5E1] my-2 text-left">
+                {cart.map((i) => (
+                  <div key={i.productId} className="py-1 flex justify-between gap-2">
+                    <span>
+                      {i.quantity}x {i.productName}
+                    </span>
+                    <span className="shrink-0">
+                      Rs. {(i.price * i.quantity).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="border-t border-dashed border-[#CBD5E1] pt-2 text-left text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span>Subtotal:</span>
+                  <span>Rs. {subtotal.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>VAT ({getPrintPropertyContext().taxRate}%):</span>
+                  <span>Rs. {tax.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex justify-between font-bold text-sm pt-1 border-t border-black/40">
+                  <span>TOTAL PAID:</span>
+                  <span>Rs. {Number(activeBill?.grandTotal || total).toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex justify-between text-[11px] text-[#475569]">
                   <span>Method:</span>
                   <span className="font-bold">
                     {settledPayment.paymentMethod === 'ROOM_CHARGE'
@@ -1062,34 +1304,35 @@ function POSTerminalContent() {
                   </span>
                 </div>
                 {settledPayment.transactionRef && (
-                  <div className="text-[10px] text-[#0284C7] pt-1 border-t border-dashed border-[#E2E8F0]">
+                  <div className="text-[10px] text-[#0284C7] pt-1 border-t border-dashed border-[#CBD5E1]">
                     <span>Routing: {settledPayment.transactionRef}</span>
                   </div>
                 )}
                 {settledPayment.changeGiven > 0 && (
-                  <div className="flex justify-between text-[11px] text-[#00C48C]">
+                  <div className="flex justify-between text-[11px] font-bold text-[#00A877]">
                     <span>Change Given:</span>
-                    <span>Rs. {settledPayment.changeGiven.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
+                    <span>Rs. {Number(settledPayment.changeGiven).toLocaleString('en-LK', { minimumFractionDigits: 2 })}</span>
                   </div>
                 )}
               </div>
 
-              <div className="mt-4 pt-3 border-t border-dashed border-[#E2E8F0] text-[10px] text-[#64748B]">
-                Thank you for dining with us!
+              <div className="mt-3 pt-2 border-t border-dashed border-[#CBD5E1] text-[10px] text-[#64748B]">
+                {getPrinterSettings().footerMessage || 'Thank you for dining with us!'}
               </div>
             </div>
 
             <div className="flex gap-2.5 mt-5">
               <button
-                onClick={() => {
-                  window.print();
-                }}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-[#00C48C] hover:bg-[#00A877] text-white text-xs font-bold transition-all flex items-center justify-center gap-2"
+                type="button"
+                disabled={printingDoc}
+                onClick={() => handlePrintThermal('RECEIPT')}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#00C48C] hover:bg-[#00A877] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Bill</span>
+                <span>{printingDoc ? 'Printing...' : 'Print Bill'}</span>
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setReceiptModalOpen(false);
                   clearCart();

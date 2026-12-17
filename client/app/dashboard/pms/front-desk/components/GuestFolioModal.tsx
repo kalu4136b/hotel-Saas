@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { pmsApi } from '@/lib/api';
+import { printA4Document } from '@/lib/print';
 import {
   Plus,
   Printer,
@@ -55,6 +56,7 @@ export default function GuestFolioModal({
   onOpenAdjustDates,
   onFeedback,
 }: GuestFolioModalProps) {
+  const folioPrintRef = useRef<HTMLDivElement>(null);
   const [postChargeOpen, setPostChargeOpen] = useState(false);
   const [newCharge, setNewCharge] = useState({
     chargeType: 'MINIBAR',
@@ -296,7 +298,7 @@ export default function GuestFolioModal({
             Loading guest folio statement...
           </div>
         ) : (
-          <div className="space-y-5">
+          <div ref={folioPrintRef} className="space-y-5">
             {/* Property Masthead */}
             <div className="flex items-start justify-between pb-4 border-b border-[#E2E8F0]">
               <div>
@@ -741,7 +743,13 @@ export default function GuestFolioModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    void printA4Document(folioPrintRef.current, {
+                      title: `Guest Folio — ${folio.folioNumber || folio.reservation?.reservationNumber || ''}`,
+                      propertyName: folio.property?.name,
+                      showHeader: false,
+                    })
+                  }
                   className="flex items-center gap-1.5 px-3 py-2 border border-[#CBD5E1] text-[#334155] text-xs font-bold rounded-xl hover:bg-[#F8FAFC]"
                 >
                   <Printer className="w-3.5 h-3.5" />

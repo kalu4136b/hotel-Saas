@@ -4,6 +4,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import DashboardLayout from '@/components/DashboardLayout';
 import { posApi } from '@/lib/api';
 import { getSocket, playKitchenChime } from '@/lib/socket';
+import { getPrinterSettings, getPrintPropertyContext, printThermalKot } from '@/lib/print';
 import {
   ChefHat,
   Clock,
@@ -17,6 +18,7 @@ import {
   Wifi,
   WifiOff,
   Volume2,
+  Printer,
 } from 'lucide-react';
 
 export default function KitchenDisplayPage() {
@@ -88,6 +90,31 @@ export default function KitchenDisplayPage() {
       setNewTicketHighlightId(kot.id);
       setNotificationBanner(`New Order Ticket #${kot.kotNumber} for ${kot.tableNumber || 'Takeaway'}`);
 
+      // Optional silent auto-print when direct ESC/POS printer is enabled for KDS
+      const printerCfg = getPrinterSettings();
+      if (
+        printerCfg.autoPrintKotOnKds &&
+        (printerCfg.mode === 'WEB_SERIAL' || printerCfg.mode === 'WEB_USB')
+      ) {
+        const ctx = getPrintPropertyContext();
+        void printThermalKot({
+          propertyName: ctx.propertyName,
+          kotNumber: kot.kotNumber,
+          orderNumber: kot.order?.orderNumber || kot.orderNumber,
+          tableOrArea: kot.tableNumber || 'TAKEAWAY',
+          orderType: kot.order?.orderType || (kot.tableNumber ? 'DINE_IN' : 'TAKEAWAY'),
+          createdAt: kot.createdAt || new Date(),
+          status: kot.status,
+          isReprint: false,
+          items: (kot.items || []).map((item: any) => ({
+            name: item.productName,
+            quantity: Number(item.quantity),
+            notes: item.notes,
+          })),
+          orderNotes: kot.notes,
+        });
+      }
+
       // Clear highlight after 6 seconds
       setTimeout(() => {
         setNewTicketHighlightId((curr) => (curr === kot.id ? null : curr));
@@ -132,6 +159,30 @@ export default function KitchenDisplayPage() {
     localStorage.setItem('kds_sound_enabled', String(nextVal));
     if (nextVal) {
       playKitchenChime();
+    }
+  };
+
+  const handlePrintKot = async (kot: any) => {
+    try {
+      const ctx = getPrintPropertyContext();
+      await printThermalKot({
+        propertyName: ctx.propertyName,
+        kotNumber: kot.kotNumber,
+        orderNumber: kot.order?.orderNumber || kot.orderNumber,
+        tableOrArea: kot.tableNumber || 'TAKEAWAY',
+        orderType: kot.order?.orderType || (kot.tableNumber ? 'DINE_IN' : 'TAKEAWAY'),
+        createdAt: kot.createdAt || new Date(),
+        status: kot.status,
+        isReprint: true,
+        items: (kot.items || []).map((item: any) => ({
+          name: item.productName,
+          quantity: Number(item.quantity),
+          notes: item.notes,
+        })),
+        orderNotes: kot.notes,
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to print KOT');
     }
   };
 
@@ -341,6 +392,15 @@ export default function KitchenDisplayPage() {
 
                 {/* Action Buttons */}
                 <div className="p-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePrintKot(kot)}
+                    title="Print 80mm Kitchen Ticket"
+                    className="py-2.5 px-3 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#334155] text-xs font-bold transition-all flex items-center justify-center shrink-0"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                  </button>
+
                   {isPending && (
                     <button
                       onClick={() => handleUpdateStatus(kot.id, 'IN_PREPARATION')}

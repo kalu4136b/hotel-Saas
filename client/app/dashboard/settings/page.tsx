@@ -29,7 +29,9 @@ import {
   Sparkles,
   Bot,
   Cpu,
+  Printer,
 } from 'lucide-react';
+import PrinterSettingsTab from './components/PrinterSettingsTab';
 import {
   SYSTEM_PERMISSIONS,
   DEFAULT_ROLE_PERMISSIONS,
@@ -38,7 +40,7 @@ import {
 } from '@/lib/permissions';
 
 export default function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<'property' | 'staff' | 'audit' | 'ai'>('property');
+  const [activeTab, setActiveTab] = useState<'property' | 'printers' | 'staff' | 'audit' | 'ai'>('property');
   const [loading, setLoading] = useState(true);
   const [savingProperty, setSavingProperty] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -47,7 +49,7 @@ export default function SettingsPage() {
     const applyUrlTab = (searchStr?: string) => {
       const params = new URLSearchParams(searchStr ?? window.location.search);
       const tab = params.get('tab')?.toLowerCase() as any;
-      const validTabs = ['property', 'staff', 'audit', 'ai'];
+      const validTabs = ['property', 'printers', 'staff', 'audit', 'ai'];
       if (tab && validTabs.includes(tab)) {
         setActiveTab(tab);
       }
@@ -349,6 +351,17 @@ export default function SettingsPage() {
             <span>Property Profile</span>
           </button>
           <button
+            onClick={() => setActiveTab('printers')}
+            className={`flex items-center gap-2 px-4 py-3 text-xs font-bold border-b-2 transition mb-[-2px] ${
+              activeTab === 'printers'
+                ? 'border-[#00C48C] text-[#00C48C]'
+                : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+            }`}
+          >
+            <Printer className="w-4 h-4" />
+            <span>Printers &amp; Receipts</span>
+          </button>
+          <button
             onClick={() => setActiveTab('staff')}
             className={`flex items-center gap-2 px-4 py-3 text-xs font-bold border-b-2 transition mb-[-2px] ${
               activeTab === 'staff'
@@ -382,6 +395,13 @@ export default function SettingsPage() {
             <span>AI Operations & Models</span>
           </button>
         </div>
+
+        {/* TAB: Thermal Printers & Receipts */}
+        {activeTab === 'printers' && (
+          <PrinterSettingsTab
+            onFeedback={(type, text) => setFeedbackMessage({ type, text })}
+          />
+        )}
 
         {/* TAB 4: AI Operations & Model Management */}
         {activeTab === 'ai' && (

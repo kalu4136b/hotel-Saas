@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import DashboardLayout from '@/components/DashboardLayout';
 import { reportsApi } from '@/lib/api';
+import { printA4Document } from '@/lib/print';
 import {
   Receipt,
   CreditCard,
@@ -21,6 +22,7 @@ export default function ReportsPage() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [loading, setLoading] = useState(true);
+  const reportContentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const applyUrlTab = (searchStr?: string) => {
@@ -110,7 +112,25 @@ export default function ReportsPage() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => window.print()}
+            type="button"
+            onClick={() => {
+              const tabTitles: Record<string, string> = {
+                daily: 'Daily Sales Summary Report',
+                payments: 'Payment Method Reconciliation Report',
+                items: 'Menu Item Sales Performance Report',
+                cancellations: 'Cancellation & Void Audit Report',
+              };
+              const rangeLabel =
+                startDate || endDate
+                  ? `Date Range: ${startDate || 'Start'} to ${endDate || 'Present'}`
+                  : 'All Available Dates';
+              void printA4Document(reportContentRef.current, {
+                title: tabTitles[activeTab] || 'Financial Report',
+                subtitle: rangeLabel,
+                orientation: 'landscape',
+                showHeader: true,
+              });
+            }}
             className="py-2 px-3.5 rounded-xl border border-[#E2E8F0] hover:bg-white bg-[#F8FAFC] text-xs font-bold text-[#0F172A] transition-all flex items-center gap-1.5 shadow-2xs"
           >
             <Printer className="w-3.5 h-3.5" />
@@ -214,6 +234,8 @@ export default function ReportsPage() {
         </div>
       </form>
 
+      {/* Printable Report Content */}
+      <div ref={reportContentRef}>
       {/* ================= TAB 1: DAILY SALES SUMMARY ================= */}
       {activeTab === 'daily' && (
         <div className="space-y-4">
@@ -454,6 +476,7 @@ export default function ReportsPage() {
           </table>
         </div>
       )}
+      </div>
     </DashboardLayout>
   );
 }
