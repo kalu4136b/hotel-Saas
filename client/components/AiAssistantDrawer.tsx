@@ -3,8 +3,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { usePathname } from 'next/navigation';
 import {
-  Sparkles,
-  Bot,
   Send,
   Mic,
   MicOff,
@@ -16,9 +14,11 @@ import {
   CheckCircle2,
   AlertCircle,
   Clock,
-  RotateCcw,
+  RotateCw,
   Square,
   ChevronDown,
+  ChevronRight,
+  Info,
   Loader2,
   ArrowRight,
   ShieldCheck,
@@ -165,7 +165,10 @@ export default function AiAssistantDrawer() {
   const [selectedModelId, setSelectedModelId] = useState<string>('internal');
   const [canSelectModel, setCanSelectModel] = useState<boolean>(true);
   const [showModelDropdown, setShowModelDropdown] = useState(false);
+  const [isRefreshingModels, setIsRefreshingModels] = useState(false);
+  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
   const userPickedModelRef = useRef(false);
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
 
   // User & RBAC Permissions State
   const [user, setUser] = useState<any>(null);
@@ -265,8 +268,21 @@ export default function AiAssistantDrawer() {
     }
   }, [isOpen, pathname]);
 
+  // Close model dropdown on outside click
+  useEffect(() => {
+    if (!showModelDropdown) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(event.target as Node)) {
+        setShowModelDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showModelDropdown]);
+
   // Load available models & active status
-  const loadAvailableModels = useCallback(async () => {
+  const loadAvailableModels = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setIsRefreshingModels(true);
     try {
       const res: any = await aiAssistantApi.getModels();
       if (res?.models?.length) {
@@ -290,8 +306,105 @@ export default function AiAssistantDrawer() {
       }
     } catch {
       // Keep static defaults
+    } finally {
+      if (showSpinner) {
+        setTimeout(() => setIsRefreshingModels(false), 300);
+      }
     }
   }, []);
+
+  // Crisp provider brand icons for the model selector
+  const renderProviderIcon = (providerId: string, scope: 'trigger' | 'list' = 'list') => {
+    const gradId = `deca-gemini-star-${scope}`;
+    switch (providerId) {
+      case 'gemini':
+        return (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id={gradId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#4285F4" />
+                <stop offset="45%" stopColor="#34A853" />
+                <stop offset="78%" stopColor="#FBBC05" />
+                <stop offset="100%" stopColor="#EA4335" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M12 2C12.7 7.1 16.9 11.3 22 12C16.9 12.7 12.7 16.9 12 22C11.3 16.9 7.1 12.7 2 12C7.1 11.3 11.3 7.1 12 2Z"
+              fill={`url(#${gradId})`}
+            />
+          </svg>
+        );
+      case 'claude':
+        return (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-[#D97757]" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" />
+          </svg>
+        );
+      case 'groq':
+        return (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-[#F55036]" fill="currentColor" aria-hidden="true">
+            <path d="M13.5 2L4.5 13.2h6.3L9.8 22l9.7-11.6h-6.4L13.5 2z" />
+          </svg>
+        );
+      case 'openai':
+        return (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-[#1E293B]" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+            <circle cx="12" cy="12" r="7.5" />
+            <circle cx="12" cy="12" r="2.8" />
+            <path d="M12 4.5v4.7M18.5 8.2l-4.1 2.4M18.5 15.8l-4.1-2.4M12 19.5v-4.7M5.5 15.8l4.1-2.4M5.5 8.2l4.1 2.4" />
+          </svg>
+        );
+      case 'deepseek':
+        return (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-[#3B82F6]" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+            <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
+          </svg>
+        );
+      default:
+        return <Cpu className="w-4 h-4 shrink-0 text-[#00A877]" />;
+    }
+  };
+
+  // Split model label into clean Primary + subtle Variant text (Antigravity style)
+  const getModelDisplay = (model?: AiModelOption): { primary: string; variant: string } => {
+    if (!model) return { primary: 'Select Model', variant: '' };
+    const name = model.name.trim();
+
+    if (model.id === 'internal') {
+      return { primary: name, variant: 'Offline' };
+    }
+    if (model.id === 'gemini') {
+      const cleaned = name.replace(/^Google\s+/i, '');
+      const match = cleaned.match(/^(Gemini(?:\s+[\d.]+)?)\s+(.+)$/i);
+      if (match) return { primary: match[1], variant: match[2] };
+      return { primary: cleaned, variant: 'Flash' };
+    }
+    if (model.id === 'groq') {
+      const parenMatch = name.match(/^([^(]+)\(([^)]+)\)/);
+      if (parenMatch) return { primary: parenMatch[1].trim(), variant: parenMatch[2].trim() };
+      return { primary: name, variant: model.badge?.includes('Qwen') ? model.badge : 'LPU' };
+    }
+    if (model.id === 'openai') {
+      const cleaned = name.replace(/^OpenAI\s+/i, '');
+      const match = cleaned.match(/^(GPT-[\w.]+)\s+(.+)$/i);
+      if (match) return { primary: match[1], variant: match[2] };
+      return { primary: cleaned, variant: '' };
+    }
+    if (model.id === 'claude') {
+      const cleaned = name.replace(/^Anthropic\s+/i, '');
+      const match = cleaned.match(/^(Claude(?:\s+[\d.]+)?)\s+(.+)$/i);
+      if (match) return { primary: match[1], variant: match[2] };
+      return { primary: cleaned, variant: '' };
+    }
+    if (model.id === 'deepseek') {
+      const match = name.match(/^(DeepSeek[^\s]*)\s+(.+)$/i);
+      if (match) return { primary: match[1], variant: match[2] };
+      return { primary: name, variant: '' };
+    }
+
+    return { primary: name, variant: '' };
+  };
 
   // Load contextual suggestions based on current route
   const loadSuggestions = useCallback(async () => {
@@ -721,30 +834,26 @@ export default function AiAssistantDrawer() {
     <>
       {/* 1. FLOATING ACTION TRIGGER WIDGET */}
       <div className="fixed bottom-6 right-6 z-40 flex items-center gap-2">
-        {!isOpen && (
-          <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur shadow-lg border border-[#E2E8F0] text-[11px] font-medium text-[#475569] animate-fade-in pointer-events-none">
-            <Sparkles className="w-3 h-3 text-[#00C48C]" />
-            <span>AI Operations</span>
-            <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-[#F1F5F9] text-[#64748B] rounded border border-[#E2E8F0]">
-              Ctrl+K
-            </kbd>
-          </div>
-        )}
-
         <button
           onClick={() => setIsOpen((prev) => !prev)}
-          aria-label="Toggle AI Hotel Assistant"
-          className={`relative group p-3.5 rounded-2xl shadow-xl transition-all duration-300 flex items-center justify-center ${
+          aria-label="Toggle Deca AI"
+          className={`relative group w-14 h-14 rounded-2xl shadow-xl transition-all duration-300 flex items-center justify-center ${
             isOpen
               ? 'bg-[#0F172A] text-white rotate-90 scale-95 shadow-[#0F172A]/20'
-              : 'bg-gradient-to-tr from-[#00C48C] via-[#00A877] to-[#10B981] text-white hover:scale-105 shadow-[#00C48C]/30 hover:shadow-2xl'
+              : 'p-0.5 bg-gradient-to-tr from-[#00C48C] via-[#00A877] to-[#10B981] hover:scale-105 shadow-[#00C48C]/30 hover:shadow-2xl'
           }`}
         >
           {isOpen ? (
             <X className="w-6 h-6" />
           ) : (
             <>
-              <Bot className="w-6 h-6 group-hover:rotate-12 transition-transform duration-300" />
+              <div className="w-full h-full rounded-[14px] overflow-hidden bg-[#ECFDF5]">
+                <img
+                  src="/deca-ai-avatar.jpg"
+                  alt="Deca AI"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+              </div>
               {/* Pulsing ring indicator */}
               <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-75"></span>
@@ -764,12 +873,16 @@ export default function AiAssistantDrawer() {
         {/* DRAWER HEADER */}
         <div className="px-5 py-4 bg-[#0F172A] text-white flex items-center justify-between border-b border-[#1E293B]">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#00C48C] to-[#10B981] flex items-center justify-center text-white shadow-md shadow-[#00C48C]/20">
-              <Bot className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl overflow-hidden border border-[#00C48C]/50 bg-[#ECFDF5] shadow-md shadow-[#00C48C]/20 shrink-0">
+              <img
+                src="/deca-ai-avatar.jpg"
+                alt="Deca AI"
+                className="w-full h-full object-cover"
+              />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold tracking-tight">Hotel AI Co-Pilot</h3>
+                <h3 className="text-sm font-bold tracking-tight">Deca AI</h3>
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#00C48C]/20 text-[#00C48C] border border-[#00C48C]/30">
                   Live
                 </span>
@@ -854,169 +967,225 @@ export default function AiAssistantDrawer() {
         </div>
 
         {/* SUBHEADER: AI Model & Language Selector */}
-        <div className="px-5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2 text-xs">
-          {/* 1. Model Selector Control */}
-          <div className="relative flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-[#64748B] flex items-center gap-1 shrink-0">
-                <Sparkles className="w-3.5 h-3.5 text-[#00C48C]" />
-                <span>Model:</span>
-              </span>
+        {(() => {
+          const activeModel = availableModels.find((m) => m.id === selectedModelId);
+          const activeDisplay = getModelDisplay(activeModel);
+          const previewModel =
+            availableModels.find((m) => m.id === hoveredModelId) || activeModel;
 
-              <button
-                type="button"
-                onClick={() => setShowModelDropdown((prev) => !prev)}
-                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#00C48C] text-[#0F172A] shadow-xs text-xs font-bold transition group min-w-[180px] sm:min-w-[215px]"
-                title={
-                  canSelectModel && canSelectModelPerm
-                    ? 'Click to switch AI Model'
-                    : 'View active AI model (role restricted from switching)'
-                }
-              >
-                <div className="flex items-center gap-1.5 truncate">
-                  <span className="w-2 h-2 rounded-full bg-[#00C48C] animate-pulse shrink-0" />
-                  <span className="truncate">
-                    {availableModels.find((m) => m.id === selectedModelId)?.name || 'AI Model'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[9.5px] px-1.5 py-0.2 rounded font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    {availableModels.find((m) => m.id === selectedModelId)?.badge || 'Active'}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 text-[#64748B] group-hover:text-[#00C48C] transition" />
-                </div>
-              </button>
-            </div>
-
-            {/* Model Selection Dropdown Menu */}
-            {showModelDropdown && (
-              <div className="absolute left-0 mt-2 w-84 sm:w-92 bg-white rounded-2xl shadow-2xl border border-[#E2E8F0] py-2 z-50 animate-in fade-in slide-in-from-top-1 duration-150">
-                <div className="px-3.5 py-1.5 text-[10px] font-black uppercase tracking-wider text-[#64748B] border-b border-[#F1F5F9] flex items-center justify-between">
-                  <span>Select Operational AI Model</span>
-                  <span className="text-[9px] text-[#94A3B8] font-normal">Active per chat session</span>
-                </div>
-                <div className="p-1.5 space-y-1 max-h-72 overflow-y-auto">
-                  {availableModels.map((model) => {
-                    const isComingSoon = model.status === 'COMING_SOON';
-                    const roleCanSwitch = canSelectModel && canSelectModelPerm;
-                    const isSelectable =
-                      !isComingSoon &&
-                      model.isSelectable !== false &&
-                      (roleCanSwitch || model.isDefault || selectedModelId === model.id);
-                    const isSelected = selectedModelId === model.id;
-
-                    return (
-                      <button
-                        key={model.id}
-                        disabled={!isSelectable}
-                        onClick={() => {
-                          if (!isSelectable) return;
-                          userPickedModelRef.current = true;
-                          setSelectedModelId(model.id);
-                          setShowModelDropdown(false);
-                        }}
-                        className={`w-full text-left p-2.5 rounded-xl text-xs transition flex items-start gap-2.5 ${
-                          !isSelectable
-                            ? 'opacity-50 bg-[#F8FAFC]/70 cursor-not-allowed'
-                            : isSelected
-                            ? 'bg-emerald-50/90 border border-[#00C48C] shadow-2xs'
-                            : 'hover:bg-[#F8FAFC] border border-transparent'
-                        }`}
-                      >
-                        <div
-                          className={`mt-0.5 p-1.5 rounded-lg shrink-0 ${
-                            isComingSoon
-                              ? 'bg-slate-100 text-slate-400'
-                              : isSelected
-                              ? 'bg-[#00C48C] text-white'
-                              : 'bg-[#F1F5F9] text-[#64748B]'
-                          }`}
-                        >
-                          {model.id === 'internal' ? (
-                            <Cpu className="w-3.5 h-3.5" />
-                          ) : (
-                            <Sparkles className="w-3.5 h-3.5" />
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-[#0F172A] text-xs truncate">
-                              {model.name}
-                            </span>
-                            <span
-                              className={`text-[9.5px] px-1.5 py-0.2 rounded font-mono font-bold shrink-0 ${
-                                isComingSoon
-                                  ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                                  : isSelected
-                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {model.badge}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-[#64748B] mt-0.5 leading-snug line-clamp-2">
-                            {model.restrictionReason || model.description}
-                          </p>
-                        </div>
-                        {isSelected && (
-                          <Check className="w-4 h-4 text-[#00C48C] shrink-0 mt-1" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 2. Compact Language Selector & Voice Speaking Indicator */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              className="inline-flex rounded-lg border border-[#E2E8F0] bg-white p-0.5"
-              title="Voice & response language preference"
-            >
-              {(['AUTO', 'EN', 'SI'] as const).map((lang) => (
+          return (
+            <div className="px-4 py-2 bg-white border-b border-[#F1F5F9] flex items-center justify-between gap-2 text-xs">
+              {/* 1. Minimalist Light-Mode Model Selector (Antigravity-inspired) */}
+              <div ref={modelDropdownRef} className="relative flex-1 min-w-0">
                 <button
-                  key={lang}
                   type="button"
-                  onClick={() => setPreferredLanguage(lang)}
-                  className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold transition-all ${
-                    preferredLanguage === lang
-                      ? 'bg-[#00C48C] text-white shadow-2xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  onClick={() => {
+                    setShowModelDropdown((prev) => !prev);
+                    setHoveredModelId(null);
+                  }}
+                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[13px] transition-colors max-w-full ${
+                    showModelDropdown
+                      ? 'bg-[#F1F5F9] text-[#0F172A]'
+                      : 'hover:bg-[#F1F5F9]/85 text-[#0F172A]'
                   }`}
+                  title={
+                    canSelectModel && canSelectModelPerm
+                      ? 'Switch AI Model'
+                      : 'View active AI model (role restricted from switching)'
+                  }
                 >
-                  {lang === 'AUTO' ? 'Auto' : lang === 'EN' ? 'EN' : 'සිං'}
+                  {renderProviderIcon(activeModel?.id || selectedModelId, 'trigger')}
+                  <span className="font-medium text-[#0F172A] truncate">
+                    {activeDisplay.primary}
+                  </span>
+                  {activeDisplay.variant && (
+                    <span className="font-normal text-[#94A3B8] shrink-0">
+                      {activeDisplay.variant}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[#94A3B8] shrink-0 transition-transform duration-150 ${
+                      showModelDropdown ? 'rotate-180 text-[#475569]' : ''
+                    }`}
+                  />
                 </button>
-              ))}
-            </div>
 
-            {isSpeaking && (
-              <div className="flex items-center gap-1.5 text-[11px] text-[#00C48C] font-semibold animate-pulse shrink-0">
-                <span className="w-2 h-2 rounded-full bg-[#00C48C]"></span>
-                <button
-                  onClick={stopSpeaking}
-                  className="p-1 rounded bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A]"
-                  title="Stop speaking"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                </button>
+                {/* Light-Mode Popover Menu */}
+                {showModelDropdown && (
+                  <div
+                    onMouseLeave={() => setHoveredModelId(null)}
+                    className="absolute left-0 top-full mt-2 w-[332px] sm:w-[360px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-[0_14px_40px_-8px_rgba(15,23,42,0.16),0_0_0_1px_rgba(15,23,42,0.07)] py-1.5 z-50"
+                  >
+                    {/* Header */}
+                    <div className="px-3.5 py-1.5 flex items-center justify-between">
+                      <span className="text-[12px] font-medium text-[#64748B]">Model</span>
+                      <button
+                        type="button"
+                        onClick={() => loadAvailableModels(true)}
+                        title="Refresh available models"
+                        className="p-1 rounded-lg text-[#94A3B8] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
+                      >
+                        <RotateCw
+                          className={`w-3.5 h-3.5 ${isRefreshingModels ? 'animate-spin text-[#00A877]' : ''}`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Model Rows */}
+                    <div className="px-1.5 space-y-0.5 max-h-72 overflow-y-auto">
+                      {availableModels.map((model) => {
+                        const isComingSoon = model.status === 'COMING_SOON';
+                        const roleCanSwitch = canSelectModel && canSelectModelPerm;
+                        const isSelectable =
+                          !isComingSoon &&
+                          model.isSelectable !== false &&
+                          (roleCanSwitch || model.isDefault || selectedModelId === model.id);
+                        const isSelected = selectedModelId === model.id;
+                        const display = getModelDisplay(model);
+
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            disabled={!isSelectable}
+                            onMouseEnter={() => setHoveredModelId(model.id)}
+                            onClick={() => {
+                              if (!isSelectable) return;
+                              userPickedModelRef.current = true;
+                              setSelectedModelId(model.id);
+                              setShowModelDropdown(false);
+                            }}
+                            title={model.restrictionReason || model.description}
+                            className={`group w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                              !isSelectable
+                                ? 'opacity-50 cursor-not-allowed'
+                                : isSelected
+                                ? 'bg-[#F1F5F9]/90 text-[#0F172A]'
+                                : 'hover:bg-[#F8FAFC] text-[#0F172A]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {renderProviderIcon(model.id)}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[13px] font-medium text-[#0F172A] truncate">
+                                  {display.primary}
+                                </span>
+                                {display.variant && (
+                                  <span className="text-[12.5px] font-normal text-[#94A3B8] truncate">
+                                    {display.variant}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Subtle pill + info indicator */}
+                              {model.isDefault && isSelectable ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#ECFDF5] text-[#059669] text-[10px] font-medium shrink-0">
+                                  Default
+                                  <Info className="w-2.5 h-2.5 text-[#10B981]" />
+                                </span>
+                              ) : isComingSoon ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#F1F5F9] text-[#64748B] text-[10px] font-medium shrink-0">
+                                  Soon
+                                  <Info className="w-2.5 h-2.5 text-[#94A3B8]" />
+                                </span>
+                              ) : !isSelectable ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#F1F5F9] text-[#64748B] text-[10px] font-medium shrink-0">
+                                  Locked
+                                  <Info className="w-2.5 h-2.5 text-[#94A3B8]" />
+                                </span>
+                              ) : (
+                                <Info className="w-3 h-3 text-[#CBD5E1] group-hover:text-[#94A3B8] shrink-0 transition-colors" />
+                              )}
+                            </div>
+
+                            {/* Right check or chevron */}
+                            {isSelected ? (
+                              <Check className="w-4 h-4 text-[#0F172A] shrink-0" />
+                            ) : isSelectable ? (
+                              <ChevronRight className="w-3.5 h-3.5 text-[#CBD5E1] group-hover:text-[#64748B] shrink-0 transition-colors" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Clean Light-Mode Footer Preview */}
+                    {previewModel && (
+                      <div className="mt-1.5 pt-2.5 pb-1.5 px-3.5 border-t border-[#F1F5F9] flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold text-[#0F172A] truncate">
+                            {previewModel.providerName || 'Deca AI Engine'}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] truncate">
+                            {previewModel.restrictionReason || previewModel.description}
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569] shrink-0">
+                          {previewModel.status === 'COMING_SOON'
+                            ? 'Coming Soon'
+                            : previewModel.id === 'internal'
+                            ? 'Offline'
+                            : 'Ready'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
+
+              {/* 2. Compact Language Selector & Voice Speaking Indicator */}
+              <div className="flex items-center gap-2 shrink-0">
+                <div
+                  className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5"
+                  title="Voice & response language preference"
+                >
+                  {(['AUTO', 'EN', 'SI'] as const).map((lang) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => setPreferredLanguage(lang)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all ${
+                        preferredLanguage === lang
+                          ? 'bg-white text-[#0F172A] shadow-2xs'
+                          : 'text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {lang === 'AUTO' ? 'Auto' : lang === 'EN' ? 'EN' : 'සිං'}
+                    </button>
+                  ))}
+                </div>
+
+                {isSpeaking && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#00C48C] font-semibold animate-pulse shrink-0">
+                    <span className="w-2 h-2 rounded-full bg-[#00C48C]"></span>
+                    <button
+                      onClick={stopSpeaking}
+                      className="p-1 rounded bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A]"
+                      title="Stop speaking"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* CHAT MESSAGES STREAM */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 bg-gradient-to-b from-white to-[#F8FAFC]/50">
           {messages.length === 0 ? (
             /* WELCOME & QUICK SUGGESTIONS VIEW */
             <div className="h-full flex flex-col justify-center items-center text-center px-4 py-8">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-[#00C48C] mb-4 shadow-sm">
-                <Bot className="w-8 h-8" />
+              <div className="w-16 h-16 rounded-2xl overflow-hidden bg-emerald-50 border-2 border-[#00C48C]/30 mb-4 shadow-md">
+                <img
+                  src="/deca-ai-avatar.jpg"
+                  alt="Deca AI"
+                  className="w-full h-full object-cover"
+                />
               </div>
               <h4 className="text-base font-bold text-[#0F172A] mb-1">
-                Hotel Operations Assistant
+                Deca AI
               </h4>
               <p className="text-xs text-[#64748B] max-w-sm mb-6 leading-relaxed">
                 Ask questions about guests, reservations, dirty rooms, low stock, bar inventory, or channel bookings in <strong>English</strong> or <strong>සිංහල / Singlish</strong>.
@@ -1052,8 +1221,12 @@ export default function AiAssistantDrawer() {
                 <div className="flex items-center gap-1.5 mb-1 px-1 text-[10px] text-[#94A3B8]">
                   {msg.role === 'assistant' ? (
                     <>
-                      <Bot className="w-3 h-3 text-[#00C48C]" />
-                      <span className="font-semibold text-[#475569]">AI Co-Pilot</span>
+                      <img
+                        src="/deca-ai-avatar.jpg"
+                        alt="Deca AI"
+                        className="w-4 h-4 rounded-full object-cover border border-[#00C48C]/40"
+                      />
+                      <span className="font-semibold text-[#475569]">Deca AI</span>
                       {msg.providerUsed && (
                         <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 text-[9px] font-semibold text-emerald-700 border border-emerald-200">
                           {msg.providerUsed}
@@ -1200,8 +1373,12 @@ export default function AiAssistantDrawer() {
 
           {/* LOADING / TYPING INDICATOR */}
           {isLoading && (
-            <div className="flex items-center gap-2 p-3 rounded-2xl bg-white border border-[#E2E8F0] w-28 text-[#64748B] animate-pulse">
-              <Bot className="w-3.5 h-3.5 text-[#00C48C]" />
+            <div className="flex items-center gap-2 p-3 rounded-2xl bg-white border border-[#E2E8F0] w-32 text-[#64748B] animate-pulse">
+              <img
+                src="/deca-ai-avatar.jpg"
+                alt="Deca AI"
+                className="w-4 h-4 rounded-full object-cover"
+              />
               <span className="text-[11px] font-medium">Thinking...</span>
             </div>
           )}

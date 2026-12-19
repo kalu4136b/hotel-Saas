@@ -13,7 +13,6 @@ import {
   Star,
   MessageSquare,
   ArrowRight,
-  Bot,
   Wallet,
   CalendarCheck,
 } from 'lucide-react';
@@ -261,13 +260,17 @@ export default function PmsSidebarPanels({
         <section className="bg-white rounded-2xl border border-[#E2E8F0] shadow-xs p-4">
           <div className="flex items-center justify-between mb-2.5">
             <div className="flex items-center gap-1.5">
-              <div className="w-6 h-6 rounded-lg bg-[#ECFDF5] text-[#00C48C] flex items-center justify-center">
-                <Bot className="w-3.5 h-3.5" />
+              <div className="w-6 h-6 rounded-lg overflow-hidden border border-[#00C48C]/40 bg-[#ECFDF5] shrink-0">
+                <img
+                  src="/deca-ai-avatar.jpg"
+                  alt="Deca AI"
+                  className="w-full h-full object-cover"
+                />
               </div>
               <h2 className="text-xs font-bold text-[#0F172A]">Operational Insights</h2>
             </div>
             <span className="text-[9.5px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#64748B]">
-              AI Co-Pilot
+              Deca AI
             </span>
           </div>
 
@@ -286,7 +289,7 @@ export default function PmsSidebarPanels({
             className="mt-3 w-full py-2 px-3 rounded-xl border border-[#CBD5E1] hover:border-[#00C48C] bg-[#F8FAFC] hover:bg-[#ECFDF5]/40 text-xs font-bold text-[#0F172A] flex items-center justify-center gap-1.5 transition-colors"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#00C48C]" />
-            <span>Ask Hotelia AI Co-Pilot</span>
+            <span>Ask Deca AI</span>
             <ArrowRight className="w-3 h-3" />
           </button>
         </section>

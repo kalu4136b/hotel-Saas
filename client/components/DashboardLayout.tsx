@@ -350,7 +350,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         { label: 'Property & Tax Profile', href: '/dashboard/settings?tab=property' },
         { label: 'Printers & Receipts', href: '/dashboard/settings?tab=printers', badge: '80mm' },
         { label: 'Staff & Permissions', href: '/dashboard/settings?tab=staff' },
-        { label: 'AI Co-Pilot Settings', href: '/dashboard/settings?tab=ai', requiredPermission: 'ai_manage_settings' },
+        { label: 'Deca AI Settings', href: '/dashboard/settings?tab=ai', requiredPermission: 'ai_manage_settings' },
         { label: 'Security Audit Logs', href: '/dashboard/settings?tab=audit' },
       ],
     },

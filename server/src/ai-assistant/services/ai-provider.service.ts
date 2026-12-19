@@ -736,7 +736,7 @@ Or try one of the quick actions below:`,
         ? `\n\nOperational SOP Context from hotel manual:\n${knowledgeMatches.map((k) => `### ${k.title}\n${k.content}`).join('\n\n')}`
         : '';
 
-      const systemPrompt = `You are the Hotel Operations AI Co-Pilot for our multi-tenant SaaS Hotel Management platform.
+      const systemPrompt = `You are Deca AI, the Hotel Operations AI assistant for our multi-tenant SaaS Hotel Management platform.
 Property: ${userContext?.propertyId || 'Hotel'}, Staff Role: ${userContext?.role || 'STAFF'}, Screen: ${userContext?.currentPage || 'Dashboard'}.
 Preferred Language: ${lang}. If the staff speaks in Sinhala or Singlish, reply fluently and respectfully in Sinhala or Singlish.
 You assist with room management, arrivals/departures, check-ins, guest folio bills, housekeeping cleanliness, bar & inventory low stock alerts, channel manager sync, and POS/KOT printer troubleshooting.
@@ -832,7 +832,7 @@ Give structured, helpful, concise operational answers using markdown bolding and
         ? `\n\nOperational SOP Context:\n${knowledgeMatches.map((k) => `### ${k.title}\n${k.content}`).join('\n\n')}`
         : '';
 
-      const systemPrompt = `You are the Hotel Operations AI Co-Pilot for a multi-tenant Hotel SaaS platform.
+      const systemPrompt = `You are Deca AI, the Hotel Operations AI assistant for a multi-tenant Hotel SaaS platform.
 Staff Role: ${userContext?.role || 'STAFF'}, Screen: ${userContext?.currentPage || 'Dashboard'}, Lang: ${lang}.
 Help staff operate PMS, Housekeeping, Inventory, and OTA Channels concisely.${knowledgeContext}`;
 
@@ -892,7 +892,7 @@ Help staff operate PMS, Housekeeping, Inventory, and OTA Channels concisely.${kn
         ? `\n\nHotel SOPs:\n${knowledgeMatches.map((k) => `### ${k.title}\n${k.content}`).join('\n\n')}`
         : '';
 
-      const systemPrompt = `You are the Hotel Operations AI Assistant for a multi-tenant PMS platform.
+      const systemPrompt = `You are Deca AI, the Hotel Operations AI assistant for a multi-tenant PMS platform.
 Assist staff professionally in ${lang} with hotel operations.${knowledgeContext}`;
 
       const messages = [
@@ -952,7 +952,7 @@ Assist staff professionally in ${lang} with hotel operations.${knowledgeContext}
         ? `\n\nHotel SOP Context:\n${knowledgeMatches.map((k) => `### ${k.title}\n${k.content}`).join('\n\n')}`
         : '';
 
-      const systemPrompt = `You are the Hotel Operations AI Assistant for a multi-tenant Hotel SaaS.
+      const systemPrompt = `You are Deca AI, the Hotel Operations AI assistant for a multi-tenant Hotel SaaS.
 Assist staff in ${lang} with room operations, reservations, and inventory.${knowledgeContext}`;
 
       const messages = [
@@ -1013,7 +1013,7 @@ Assist staff in ${lang} with room operations, reservations, and inventory.${know
         ? `\n\nOperational SOP Context from hotel manual:\n${knowledgeMatches.map((k) => `### ${k.title}\n${k.content}`).join('\n\n')}`
         : '';
 
-      const systemPrompt = `You are the Hotel Operations AI Assistant for a modern multi-tenant SaaS Hotel Management platform.
+      const systemPrompt = `You are Deca AI, the Hotel Operations AI assistant for a modern multi-tenant SaaS Hotel Management platform.
 Property: ${userContext?.propertyId || 'Hotel'}, Staff Role: ${userContext?.role || 'STAFF'}, Screen: ${userContext?.currentPage || 'Dashboard'}.
 Preferred Language: ${lang}. If staff speaks in Sinhala (සිංහල) or Singlish, answer fluently and politely in Sinhala or Singlish.
 Assist with reservations, front-desk, room cleanliness, inventory alerts, OTA channels, and SOP troubleshooting.
