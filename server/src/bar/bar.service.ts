@@ -471,14 +471,19 @@ export class BarService {
     const costAmount = Math.round(costPerMl * pourMl * 100) / 100;
 
     const pourType = dto.pourType || PourType.SALE;
-    const servings = Number(dto.servingsCount) || 1;
+    const servings = Math.max(1, Number(dto.servingsCount) || 1);
+    const standardPourMl =
+      Number(item.standardPourMl) > 0 ? Number(item.standardPourMl) : 30;
+    const pricePerStandardPour = Number(item.pricePerPour) || 0;
 
     let saleAmount = 0;
     if (pourType === PourType.SALE) {
-      if (dto.unitPriceOverride !== undefined) {
-        saleAmount = Number(dto.unitPriceOverride);
+      if (dto.unitPriceOverride !== undefined && dto.unitPriceOverride !== null) {
+        saleAmount = Math.round(Number(dto.unitPriceOverride) * 100) / 100;
       } else {
-        saleAmount = (Number(item.pricePerPour) || 0) * servings;
+        saleAmount =
+          Math.round(((pricePerStandardPour / standardPourMl) * pourMl) * 100) /
+          100;
       }
     }
 
@@ -503,7 +508,7 @@ export class BarService {
       success: true,
       item,
       log: savedLog,
-      message: `Poured ${pourMl}ml of ${item.name} (${pourType}). Remaining open bottle: ${item.currentBottleRemainingMl}ml.`,
+      message: `Poured ${pourMl}ml of ${item.name} (${pourType}${pourType === PourType.SALE ? ` • Rs. ${saleAmount.toFixed(2)}` : ''}). Remaining open bottle: ${item.currentBottleRemainingMl}ml.`,
     };
   }
 
@@ -593,6 +598,7 @@ export class BarService {
     rawTenantId: string,
     rawPropertyId: string,
     filters?: {
+      barItemId?: string;
       pourType?: string;
       category?: string;
       startDate?: string;
@@ -611,6 +617,10 @@ export class BarService {
       .where('log.tenantId = :tenantId', { tenantId })
       .andWhere('log.propertyId = :propertyId', { propertyId })
       .orderBy('log.createdAt', 'DESC');
+
+    if (filters?.barItemId) {
+      qb.andWhere('log.barItemId = :barItemId', { barItemId: filters.barItemId });
+    }
 
     if (filters?.pourType && filters.pourType !== 'ALL') {
       qb.andWhere('log.pourType = :pourType', { pourType: filters.pourType });
@@ -844,7 +854,7 @@ export class BarService {
       success: true,
       item: updatedItem,
       adjustment: savedAdjustment,
-      message: `Adjusted ${item.name}: Net volume delta ${netVolumeDeltaMl > 0 ? '+' : ''}${netVolumeDeltaMl}ml, Cost impact ${costImpact >= 0 ? '+$' : '-$'}${Math.abs(costImpact)}.`,
+      message: `Adjusted ${item.name}: Net volume delta ${netVolumeDeltaMl > 0 ? '+' : ''}${netVolumeDeltaMl}ml, Cost impact ${costImpact >= 0 ? '+Rs. ' : '-Rs. '}${Math.abs(costImpact).toFixed(2)}.`,
     };
   }
 
@@ -891,7 +901,7 @@ export class BarService {
       variancesCount,
       totalNetCostImpact: Math.round(totalCostImpact * 100) / 100,
       adjustments: results,
-      message: `Stocktake completed: ${dto.counts.length} items checked, ${variancesCount} variances reconciled with net financial impact of ${totalCostImpact >= 0 ? '+$' : '-$'}${Math.abs(totalCostImpact)}.`,
+      message: `Stocktake completed: ${dto.counts.length} items checked, ${variancesCount} variances reconciled with net financial impact of ${totalCostImpact >= 0 ? '+Rs. ' : '-Rs. '}${Math.abs(totalCostImpact).toFixed(2)}.`,
     };
   }
 
@@ -1345,7 +1355,7 @@ export class BarService {
     const [logs, adjustments] = await Promise.all([
       this.getPourLogs(tenantId, propertyId, {
         limit: 500,
-        ...(barItemId ? { search: barItemId } : {}),
+        ...(barItemId ? { barItemId } : {}),
       }),
       this.getStockAdjustments(tenantId, propertyId, {
         barItemId,
@@ -1357,6 +1367,7 @@ export class BarService {
 
     for (const log of logs) {
       if (barItemId && log.barItemId !== barItemId) continue;
+      const rawCost = Number(log.costAmount) || 0;
       events.push({
         id: log.id,
         source: 'POUR_LOG',
@@ -1365,7 +1376,7 @@ export class BarService {
         barItemName: log.barItemName,
         category: log.category,
         volumeDeltaMl: -Math.abs(Number(log.millilitersPoured) || 0),
-        costImpact: Number(log.costAmount) || 0,
+        costImpact: log.pourType === PourType.WASTAGE ? -Math.abs(rawCost) : rawCost,
         revenueAmount: Number(log.totalSaleAmount) || 0,
         servings: Number(log.servingsCount) || 1,
         performer: log.bartenderName,

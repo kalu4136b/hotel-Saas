@@ -142,7 +142,7 @@ export default function SingleAdjustModal({
           <div>
             <label className="block text-xs font-bold text-[#0F172A] mb-1">Select Liquor Bottle</label>
             <select
-              value={selectedItemId}
+              value={selectedItemId || activeItem?.id || ''}
               onChange={(e) => {
                 setSelectedItemId(e.target.value);
                 const it = items.find((i) => i.id === e.target.value);
