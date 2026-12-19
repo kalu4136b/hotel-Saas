@@ -190,10 +190,12 @@ export default function BarPage() {
         applyUrlTab('?' + detail.href.split('?')[1]);
       }
     };
+    const handlePopState = () => applyUrlTab();
     window.addEventListener('hotel-nav-tab', handleNavTab);
-    window.addEventListener('popstate', () => applyUrlTab());
+    window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('hotel-nav-tab', handleNavTab);
+      window.removeEventListener('popstate', handlePopState);
     };
   }, []);
   const [items, setItems] = useState<BarItem[]>([]);
@@ -303,17 +305,46 @@ export default function BarPage() {
     return { totalBottles, totalLiters: Math.round(totalLiters * 10) / 10, totalShots, lowStockCount };
   }, [items]);
 
+  // Proportional pour price calculation based on standardPourMl & pricePerPour
+  const calculatePourPrice = (
+    item: BarItem,
+    volumePerDrinkMl: number,
+    drinkCount: number = 1,
+    type: 'SALE' | 'COMPLIMENTARY' | 'TASTING' = 'SALE',
+  ) => {
+    if (type !== 'SALE') return 0;
+    const baseMl = Number(item.standardPourMl) > 0 ? Number(item.standardPourMl) : 30;
+    const basePrice = Number(item.pricePerPour) || 0;
+    const totalMl = Math.max(0, Number(volumePerDrinkMl) || 0) * Math.max(1, Number(drinkCount) || 1);
+    return Math.round(((basePrice / baseMl) * totalMl) * 100) / 100;
+  };
+
   // Handle Quick Pour Execution
   const handleExecutePour = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pourModalItem) return;
+    const vol = Number(pourVolume);
+    const count = Number(servingsCount);
+    if (!vol || vol <= 0 || !count || count <= 0) {
+      alert('Please enter a valid pour volume and number of drinks.');
+      return;
+    }
+    const totalMl = vol * count;
+    if (totalMl > (Number(pourModalItem.totalRemainingMl) || 0)) {
+      alert(
+        `Insufficient stock for ${pourModalItem.name}. Available volume is ${pourModalItem.totalRemainingMl} ml.`,
+      );
+      return;
+    }
+
     setSubmittingPour(true);
     try {
       const currentUser = authStorage.getUser();
+      const computedPrice = calculatePourPrice(pourModalItem, vol, count, pourType);
       await barApi.quickPour({
         barItemId: pourModalItem.id,
-        millilitersPoured: Number(pourVolume) * Number(servingsCount),
-        servingsCount: Number(servingsCount),
+        millilitersPoured: totalMl,
+        servingsCount: count,
         pourType,
         bartenderName: currentUser?.fullName || currentUser?.username || 'Bartender',
         notes: pourNotes || undefined,
@@ -321,7 +352,11 @@ export default function BarPage() {
 
       setFeedback({
         type: 'success',
-        text: `Poured ${pourVolume * servingsCount}ml of ${pourModalItem.name} logged successfully!`,
+        text: `Poured ${totalMl}ml of ${pourModalItem.name}${
+          pourType === 'SALE'
+            ? ` (Rs. ${computedPrice.toLocaleString('en-LK', { minimumFractionDigits: 2 })})`
+            : ` (${pourType})`
+        } logged successfully!`,
       });
       setPourModalItem(null);
       setPourNotes('');
@@ -1217,7 +1252,24 @@ export default function BarPage() {
       )}
 
       {/* ================= MODAL: QUICK POUR SHOT ================= */}
-      {pourModalItem && (
+      {pourModalItem && (() => {
+        const standardMl = Number(pourModalItem.standardPourMl) > 0 ? Number(pourModalItem.standardPourMl) : 30;
+        const safeVol = Math.max(0, Number(pourVolume) || 0);
+        const safeCount = Math.max(1, Number(servingsCount) || 1);
+        const totalPourMl = safeVol * safeCount;
+        const totalPourPrice = calculatePourPrice(pourModalItem, safeVol, safeCount, pourType);
+        const exceedsTotalStock = totalPourMl > (Number(pourModalItem.totalRemainingMl) || 0);
+        const needsNewBottle =
+          !exceedsTotalStock && totalPourMl > (Number(pourModalItem.currentBottleRemainingMl) || 0);
+
+        const presets = [
+          { id: 'single', label: 'Single Shot', ml: standardMl },
+          { id: 'double', label: 'Double', ml: standardMl * 2 },
+          { id: 'cocktail', label: 'Cocktail (45ml)', ml: 45 },
+          { id: 'glass', label: 'Glass (150ml)', ml: 150 },
+        ];
+
+        return (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale">
             <div className="flex items-center justify-between mb-4">
@@ -1228,11 +1280,16 @@ export default function BarPage() {
                 <div>
                   <h3 className="text-base font-bold text-[#0F172A]">Pour {pourModalItem.name}</h3>
                   <p className="text-xs text-[#64748B]">
-                    Bottle level: {pourModalItem.currentBottleRemainingMl} ml remaining
+                    Open bottle: {pourModalItem.currentBottleRemainingMl} ml • Rate: Rs.{' '}
+                    {Number(pourModalItem.pricePerPour || 0).toLocaleString('en-LK', {
+                      minimumFractionDigits: 2,
+                    })}{' '}
+                    / {standardMl}ml
                   </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setPourModalItem(null)}
                 className="text-[#94A3B8] hover:text-[#0F172A]"
               >
@@ -1247,26 +1304,31 @@ export default function BarPage() {
                   Select Pour Volume
                 </label>
                 <div className="grid grid-cols-4 gap-2">
-                  {[
-                    { label: 'Single Shot', ml: pourModalItem.standardPourMl || 30 },
-                    { label: 'Double', ml: (pourModalItem.standardPourMl || 30) * 2 },
-                    { label: 'Cocktail (45ml)', ml: 45 },
-                    { label: 'Glass (150ml)', ml: 150 },
-                  ].map((preset) => (
-                    <button
-                      key={preset.ml}
-                      type="button"
-                      onClick={() => setPourVolume(preset.ml)}
-                      className={`p-2 rounded-xl border text-center transition ${
-                        pourVolume === preset.ml
-                          ? 'border-[#D97706] bg-amber-50 text-amber-900 font-bold'
-                          : 'border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#64748B]'
-                      }`}
-                    >
-                      <div className="text-xs font-bold">{preset.ml} ml</div>
-                      <div className="text-[9.5px] opacity-75">{preset.label}</div>
-                    </button>
-                  ))}
+                  {presets.map((preset) => {
+                    const presetPrice = calculatePourPrice(pourModalItem, preset.ml, 1, 'SALE');
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setPourVolume(preset.ml)}
+                        className={`p-2 rounded-xl border text-center transition ${
+                          pourVolume === preset.ml
+                            ? 'border-[#D97706] bg-amber-50 text-amber-900 font-bold'
+                            : 'border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#64748B]'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{preset.ml} ml</div>
+                        <div className="text-[9.5px] opacity-75 leading-tight">{preset.label}</div>
+                        <div
+                          className={`text-[10px] font-mono font-bold mt-1 ${
+                            pourVolume === preset.ml ? 'text-[#059669]' : 'text-[#475569]'
+                          }`}
+                        >
+                          Rs. {presetPrice.toLocaleString('en-LK', { maximumFractionDigits: 2 })}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1282,7 +1344,7 @@ export default function BarPage() {
                     max={1000}
                     value={pourVolume}
                     onChange={(e) => setPourVolume(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#0F172A] outline-none"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#0F172A] outline-none focus:bg-white focus:border-[#D97706]"
                   />
                 </div>
 
@@ -1295,8 +1357,8 @@ export default function BarPage() {
                     min={1}
                     max={20}
                     value={servingsCount}
-                    onChange={(e) => setServingsCount(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#0F172A] outline-none"
+                    onChange={(e) => setServingsCount(Math.max(1, Number(e.target.value)))}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#0F172A] outline-none focus:bg-white focus:border-[#D97706]"
                   />
                 </div>
               </div>
@@ -1319,6 +1381,54 @@ export default function BarPage() {
                       {t}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* Live Price & Volume Calculation Preview */}
+              <div
+                className={`p-3 rounded-2xl border flex items-center justify-between ${
+                  exceedsTotalStock
+                    ? 'bg-rose-50 border-rose-200'
+                    : pourType === 'SALE'
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-[#F8FAFC] border-[#E2E8F0]'
+                }`}
+              >
+                <div>
+                  <div className="text-[10.5px] font-semibold text-[#64748B]">
+                    Total Pour Volume
+                  </div>
+                  <div className="text-xs font-bold text-[#0F172A] font-mono">
+                    {totalPourMl} ml{' '}
+                    {safeCount > 1 && (
+                      <span className="font-sans font-normal text-[#64748B]">
+                        ({safeVol}ml × {safeCount})
+                      </span>
+                    )}
+                  </div>
+                  {exceedsTotalStock && (
+                    <div className="text-[10px] font-semibold text-rose-600 mt-0.5">
+                      Exceeds total stock ({pourModalItem.totalRemainingMl}ml available)
+                    </div>
+                  )}
+                  {needsNewBottle && (
+                    <div className="text-[10px] font-medium text-amber-700 mt-0.5">
+                      Will auto-unseal a fresh bottle from cellar stock
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-right">
+                  <div className="text-[10.5px] font-semibold text-[#64748B]">
+                    {pourType === 'SALE' ? 'Total Charge' : `${pourType} (No Charge)`}
+                  </div>
+                  <div
+                    className={`text-base font-extrabold font-mono ${
+                      pourType === 'SALE' ? 'text-[#059669]' : 'text-[#64748B]'
+                    }`}
+                  >
+                    Rs. {totalPourPrice.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                  </div>
                 </div>
               </div>
 
@@ -1347,17 +1457,24 @@ export default function BarPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingPour}
-                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5"
+                  disabled={submittingPour || totalPourMl <= 0 || exceedsTotalStock}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5"
                 >
                   <GlassWater className="w-4 h-4" />
-                  <span>{submittingPour ? 'Pouring...' : `Confirm ${pourVolume * servingsCount}ml Pour`}</span>
+                  <span>
+                    {submittingPour
+                      ? 'Pouring...'
+                      : pourType === 'SALE'
+                      ? `Confirm ${totalPourMl}ml • Rs. ${totalPourPrice.toLocaleString('en-LK', { maximumFractionDigits: 2 })}`
+                      : `Confirm ${totalPourMl}ml Pour`}
+                  </span>
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================= MODAL: RECORD WASTAGE / SPILLAGE ================= */}
       {wastageModalItem && (

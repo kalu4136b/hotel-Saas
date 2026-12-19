@@ -227,15 +227,21 @@ export default function BarLedgerTab({ items }: BarLedgerTabProps) {
 
                       <td className="py-3 px-3 text-right">
                         {Number(ev.costImpact) !== 0 ? (
-                          <span
-                            className={`font-semibold ${
-                              Number(ev.costImpact) > 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
-                            }`}
-                          >
-                            {Number(ev.costImpact) >= 0
-                              ? `+Rs. ${Number(ev.costImpact).toLocaleString('en-LK', { minimumFractionDigits: 2 })}`
-                              : `-Rs. ${Math.abs(Number(ev.costImpact)).toLocaleString('en-LK', { minimumFractionDigits: 2 })}`}
-                          </span>
+                          ev.source === 'POUR_LOG' && ev.eventType !== 'WASTAGE' ? (
+                            <span className="font-semibold text-[#64748B]">
+                              Rs. {Math.abs(Number(ev.costImpact)).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                            </span>
+                          ) : (
+                            <span
+                              className={`font-semibold ${
+                                Number(ev.costImpact) > 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                              }`}
+                            >
+                              {Number(ev.costImpact) >= 0
+                                ? `+Rs. ${Number(ev.costImpact).toLocaleString('en-LK', { minimumFractionDigits: 2 })}`
+                                : `-Rs. ${Math.abs(Number(ev.costImpact)).toLocaleString('en-LK', { minimumFractionDigits: 2 })}`}
+                            </span>
+                          )
                         ) : (
                           <span className="text-[#94A3B8]">—</span>
                         )}
