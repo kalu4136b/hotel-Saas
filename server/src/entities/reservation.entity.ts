@@ -86,10 +86,10 @@ export class Reservation {
   })
   stayType: StayType;
 
-  @Column({ name: 'check_in_time', length: 10, nullable: true })
+  @Column({ name: 'check_in_time', type: 'varchar', length: 10, nullable: true })
   checkInTime: string | null;
 
-  @Column({ name: 'check_out_time', length: 10, nullable: true })
+  @Column({ name: 'check_out_time', type: 'varchar', length: 10, nullable: true })
   checkOutTime: string | null;
 
   @Column({
