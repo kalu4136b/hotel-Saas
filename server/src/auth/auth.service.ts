@@ -163,7 +163,7 @@ export class AuthService {
             id: activeProperty.id,
             name: activeProperty.name,
             currency: activeProperty.currency || 'LKR',
-            defaultTaxRate: activeProperty.defaultTaxRate || 10.0,
+            defaultTaxRate: Number(activeProperty.defaultTaxRate ?? 10.0),
           }
         : null,
     };

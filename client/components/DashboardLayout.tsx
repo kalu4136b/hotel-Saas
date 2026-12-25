@@ -136,6 +136,18 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     }
   }, [router]);
 
+  // Prevent mouse-wheel scroll from accidentally changing focused numeric inputs (e.g. deposit/payment amounts)
+  useEffect(() => {
+    const handleWheel = () => {
+      const el = document.activeElement as HTMLInputElement | null;
+      if (el && el.tagName === 'INPUT' && el.type === 'number') {
+        el.blur();
+      }
+    };
+    document.addEventListener('wheel', handleWheel, { passive: true });
+    return () => document.removeEventListener('wheel', handleWheel);
+  }, []);
+
   // Enforce route-level RBAC and module entitlements across all /dashboard routes
   useEffect(() => {
     if (user) {

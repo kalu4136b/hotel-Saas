@@ -212,8 +212,8 @@ export class TenantCacheService {
           code: primaryProperty.code,
           currency: primaryProperty.currency || 'LKR',
           timezone: primaryProperty.timezone || 'Asia/Colombo',
-          defaultTaxRate: Number(primaryProperty.defaultTaxRate) || 10.0,
-          serviceChargeRate: Number(primaryProperty.serviceChargeRate) || 10.0,
+          defaultTaxRate: Number(primaryProperty.defaultTaxRate ?? 10.0),
+          serviceChargeRate: Number(primaryProperty.serviceChargeRate ?? 0.0),
         }
       : undefined;
 
@@ -267,8 +267,8 @@ export class TenantCacheService {
       code: property.code,
       currency: property.currency || 'LKR',
       timezone: property.timezone || 'Asia/Colombo',
-      defaultTaxRate: Number(property.defaultTaxRate) || 10.0,
-      serviceChargeRate: Number(property.serviceChargeRate) || 10.0,
+      defaultTaxRate: Number(property.defaultTaxRate ?? 10.0),
+      serviceChargeRate: Number(property.serviceChargeRate ?? 0.0),
     };
 
     await this.redis.setJSON(propKey, config, TENANT_CACHE_TTL_SECONDS);

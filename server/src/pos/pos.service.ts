@@ -450,8 +450,8 @@ export class PosService {
       const property = await queryRunner.manager.findOne(Property, {
         where: { id: propertyId, tenantId },
       });
-      const taxRate = Number(property?.defaultTaxRate || 10.0);
-      const serviceRate = Number(property?.serviceChargeRate || 0.0);
+      const taxRate = Number(property?.defaultTaxRate ?? 10.0);
+      const serviceRate = Number(property?.serviceChargeRate ?? 0.0);
 
       // 2. Resolve Table if Dine-in
       let tableNumber: string | undefined = undefined;

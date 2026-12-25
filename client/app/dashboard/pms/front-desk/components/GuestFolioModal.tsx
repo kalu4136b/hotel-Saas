@@ -104,7 +104,13 @@ export default function GuestFolioModal({
   const items = folio?.items || [];
   const payments = folio?.payments || [];
 
-  const lodgingTaxTotal = items
+  const activeItems = items.filter(
+    (i) =>
+      !voidedSet.has(i.id) &&
+      !(typeof i.referenceId === 'string' && i.referenceId.startsWith('VOID:')),
+  );
+
+  const lodgingTaxTotal = activeItems
     .filter(
       (i) =>
         Number(i.amount) >= 0 &&
@@ -114,11 +120,11 @@ export default function GuestFolioModal({
     )
     .reduce((sum, i) => sum + Number(i.amount), 0);
 
-  const posTotal = items
+  const posTotal = activeItems
     .filter((i) => Number(i.amount) >= 0 && i.chargeType === 'RESTAURANT_POS')
     .reduce((sum, i) => sum + Number(i.amount), 0);
 
-  const extrasTotal = items
+  const extrasTotal = activeItems
     .filter(
       (i) =>
         Number(i.amount) >= 0 &&
@@ -129,7 +135,7 @@ export default function GuestFolioModal({
     )
     .reduce((sum, i) => sum + Number(i.amount), 0);
 
-  const adjustmentsTotal = items
+  const adjustmentsTotal = activeItems
     .filter((i) => Number(i.amount) < 0)
     .reduce((sum, i) => sum + Number(i.amount), 0);
 
@@ -525,7 +531,7 @@ export default function GuestFolioModal({
                 </div>
               </div>
               <div className="px-3 py-2 rounded-xl bg-white border border-[#E2E8F0]">
-                <div className="text-[#64748B] font-semibold">Discounts & Voids</div>
+                <div className="text-[#64748B] font-semibold">Discounts & Credits</div>
                 <div className="font-mono font-bold text-rose-600 mt-0.5">
                   {formatMoney(adjustmentsTotal, currency)}
                 </div>
