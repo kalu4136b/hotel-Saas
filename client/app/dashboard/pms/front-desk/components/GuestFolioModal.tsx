@@ -26,6 +26,8 @@ import {
   GuestFolioDetail,
   formatMoney,
   formatDateTime,
+  formatStayDuration,
+  formatStayWindow,
   getErrorMessage,
 } from './frontDeskUtils';
 
@@ -343,12 +345,13 @@ export default function GuestFolioModal({
                   <span>
                     Stay:{' '}
                     <strong className="font-mono text-[#0F172A]">
-                      {folio.reservation?.checkInDate} → {folio.reservation?.checkOutDate}
+                      {formatStayWindow(folio.reservation)}
                     </strong>{' '}
-                    ({folio.reservation?.nightsCount || 1} nt)
+                    ({formatStayDuration(folio.reservation)})
                   </span>
                 </div>
                 {(folio.guest?.phone ||
+                  folio.guest?.homeAddress ||
                   folio.guest?.passportOrId ||
                   folio.guest?.nationality ||
                   (folio.reservation?.additionalGuestIds &&
@@ -356,6 +359,7 @@ export default function GuestFolioModal({
                   <div className="text-[11px] text-[#64748B] mt-1">
                     {[
                       folio.guest?.phone && `Tel: ${folio.guest.phone}`,
+                      folio.guest?.homeAddress && `Address: ${folio.guest.homeAddress}`,
                       folio.guest?.passportOrId && `ID/Passport: ${folio.guest.passportOrId}`,
                       ...(folio.reservation?.additionalGuestIds || []).map(
                         (extra, idx) =>

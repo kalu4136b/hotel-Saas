@@ -13,6 +13,7 @@ import {
   Guest,
   Reservation,
   ReservationStatus,
+  StayType,
   GuestFolio,
   FolioStatus,
   FolioItem,
@@ -58,6 +59,159 @@ export class PmsService {
     if (code === 'LKR') return 'Rs.';
     if (code === 'USD') return '$';
     return code;
+  }
+
+  private normalizeTimeStr(value?: string | null): string | null {
+    if (value === undefined || value === null) return null;
+    const trimmed = String(value).trim();
+    if (!trimmed) return null;
+    if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(trimmed)) {
+      throw new BadRequestException('Invalid time format. Expected HH:mm (24-hour)');
+    }
+    return trimmed;
+  }
+
+  private formatTime12h(time?: string | null): string {
+    if (!time) return '';
+    const match = /^(\d{2}):(\d{2})$/.exec(time.trim());
+    if (!match) return time;
+    const h = Number(match[1]);
+    const m = match[2];
+    const period = h >= 12 ? 'PM' : 'AM';
+    const hour12 = h % 12 === 0 ? 12 : h % 12;
+    return `${hour12}:${m} ${period}`;
+  }
+
+  private resolveStayScheduleAndPricing(params: {
+    checkInDate: string;
+    checkOutDate: string;
+    checkInTime?: string | null;
+    checkOutTime?: string | null;
+    customTotalAmount?: number | string | null;
+    basePricePerNight: number;
+    hourlyRate?: number | null;
+  }): {
+    stayType: StayType;
+    checkInTime: string | null;
+    checkOutTime: string | null;
+    durationHours: number | null;
+    nightsCount: number;
+    nightlyRate: number;
+    totalAmount: number;
+  } {
+    const start = new Date(`${params.checkInDate}T00:00:00Z`);
+    const end = new Date(`${params.checkOutDate}T00:00:00Z`);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+      throw new BadRequestException('Invalid check-in or check-out date format');
+    }
+    if (end.getTime() < start.getTime()) {
+      throw new BadRequestException('Check-out date must be strictly after check-in date');
+    }
+
+    const checkInTime = this.normalizeTimeStr(params.checkInTime);
+    const checkOutTime = this.normalizeTimeStr(params.checkOutTime);
+
+    const hasCustomTotal =
+      params.customTotalAmount !== undefined &&
+      params.customTotalAmount !== null &&
+      String(params.customTotalAmount).trim() !== '';
+    let parsedCustomTotal: number | null = null;
+    if (hasCustomTotal) {
+      const num = Number(params.customTotalAmount);
+      if (isNaN(num) || num < 0) {
+        throw new BadRequestException('Custom lodging rate must be a non-negative number');
+      }
+      parsedCustomTotal = Number(num.toFixed(2));
+    }
+
+    const baseNightly = Number(params.basePricePerNight || 0);
+    const baseHourly =
+      params.hourlyRate !== undefined &&
+      params.hourlyRate !== null &&
+      Number(params.hourlyRate) > 0
+        ? Number(params.hourlyRate)
+        : null;
+
+    // Same-day Short Stay (time-based)
+    if (end.getTime() === start.getTime()) {
+      if (!checkInTime || !checkOutTime) {
+        throw new BadRequestException(
+          'Check-in time and check-out time are required for same-day short stays',
+        );
+      }
+      const startDt = new Date(`${params.checkInDate}T${checkInTime}:00Z`);
+      const endDt = new Date(`${params.checkOutDate}T${checkOutTime}:00Z`);
+      if (endDt.getTime() <= startDt.getTime()) {
+        throw new BadRequestException(
+          'Check-out time must be strictly after check-in time for same-day stays',
+        );
+      }
+      const durationHours = Number(
+        ((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60)).toFixed(2),
+      );
+
+      let totalAmount: number;
+      let rateUnit: number;
+      if (parsedCustomTotal !== null) {
+        totalAmount = parsedCustomTotal;
+        rateUnit =
+          durationHours > 0
+            ? Number((totalAmount / durationHours).toFixed(2))
+            : totalAmount;
+      } else if (baseHourly !== null) {
+        rateUnit = baseHourly;
+        totalAmount = Number((durationHours * baseHourly).toFixed(2));
+      } else {
+        rateUnit = baseNightly;
+        totalAmount = Number(baseNightly.toFixed(2));
+      }
+
+      return {
+        stayType: StayType.SHORT_STAY,
+        checkInTime,
+        checkOutTime,
+        durationHours,
+        nightsCount: 0,
+        nightlyRate: rateUnit,
+        totalAmount,
+      };
+    }
+
+    // Overnight / Multi-day Stay
+    const nightsCount = Math.max(
+      1,
+      Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
+    );
+    let durationHours: number | null = null;
+    if (checkInTime && checkOutTime) {
+      const startDt = new Date(`${params.checkInDate}T${checkInTime}:00Z`);
+      const endDt = new Date(`${params.checkOutDate}T${checkOutTime}:00Z`);
+      if (!isNaN(startDt.getTime()) && !isNaN(endDt.getTime()) && endDt.getTime() > startDt.getTime()) {
+        durationHours = Number(
+          ((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60)).toFixed(2),
+        );
+      }
+    }
+
+    let totalAmount: number;
+    let nightlyRate: number;
+    if (parsedCustomTotal !== null) {
+      totalAmount = parsedCustomTotal;
+      nightlyRate = Number((totalAmount / nightsCount).toFixed(2));
+    } else {
+      nightlyRate = baseNightly;
+      totalAmount = Number((nightsCount * baseNightly).toFixed(2));
+    }
+
+    return {
+      stayType: StayType.OVERNIGHT,
+      checkInTime,
+      checkOutTime,
+      durationHours,
+      nightsCount,
+      nightlyRate,
+      totalAmount,
+    };
   }
 
   private computeLodgingBreakdown(
@@ -163,15 +317,26 @@ export class PmsService {
     folio = await folioRepo.save(folio);
 
     const itemRepo = manager.getRepository(FolioItem);
+    const isShortStay = reservation.stayType === StayType.SHORT_STAY;
+    const stayTimeLabel =
+      reservation.checkInTime && reservation.checkOutTime
+        ? ` · ${this.formatTime12h(reservation.checkInTime)}–${this.formatTime12h(
+            reservation.checkOutTime,
+          )}`
+        : '';
+    const lodgingDescription = isShortStay
+      ? `Short Stay Lodging (${Number(reservation.durationHours || 0)} hrs${stayTimeLabel})`
+      : `Lodging (${reservation.nightsCount} ${
+          reservation.nightsCount === 1 ? 'Night' : 'Nights'
+        } @ ${currencyPrefix} ${Number(reservation.nightlyRate).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}/night${stayTimeLabel})`;
+
     await itemRepo.save({
       folioId: folio.id,
       chargeType: FolioChargeType.ROOM_CHARGE,
-      description: `Lodging (${reservation.nightsCount} ${
-        reservation.nightsCount === 1 ? 'Night' : 'Nights'
-      } @ ${currencyPrefix} ${Number(reservation.nightlyRate).toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}/night)`,
+      description: lodgingDescription,
       amount: lodgingAmount,
       referenceId: reservation.reservationNumber,
     });
@@ -231,6 +396,7 @@ export class PmsService {
       name: string;
       code?: string;
       basePricePerNight: number;
+      hourlyRate?: number | null;
       maxOccupancy?: number;
       bedType?: string;
       amenities?: string;
@@ -242,17 +408,73 @@ export class PmsService {
       rawPropertyId,
     );
     const repo = ds.getRepository(RoomType);
+    const parsedHourly =
+      dto.hourlyRate !== undefined &&
+      dto.hourlyRate !== null &&
+      String(dto.hourlyRate).trim() !== '' &&
+      Number(dto.hourlyRate) > 0
+        ? Number(Number(dto.hourlyRate).toFixed(2))
+        : null;
     const roomType = repo.create({
       tenantId,
       propertyId,
       name: dto.name.trim(),
       code: dto.code?.toUpperCase().trim() || dto.name.slice(0, 4).toUpperCase(),
       basePricePerNight: Number(dto.basePricePerNight) || 100,
+      hourlyRate: parsedHourly,
       maxOccupancy: Number(dto.maxOccupancy) || 2,
       bedType: dto.bedType || 'King Bed',
       amenities: dto.amenities || 'WiFi, AC, TV, Mini-bar',
       description: dto.description || '',
     });
+    return repo.save(roomType);
+  }
+
+  async updateRoomType(
+    rawTenantId: string,
+    rawPropertyId: string,
+    roomTypeId: string,
+    dto: {
+      name?: string;
+      code?: string;
+      basePricePerNight?: number;
+      hourlyRate?: number | null;
+      maxOccupancy?: number;
+      bedType?: string;
+      amenities?: string;
+      description?: string;
+    },
+  ) {
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const repo = ds.getRepository(RoomType);
+    const roomType = await repo.findOne({
+      where: { id: roomTypeId, tenantId, propertyId },
+    });
+    if (!roomType) throw new NotFoundException('Room type not found');
+
+    if (dto.name !== undefined && dto.name.trim()) roomType.name = dto.name.trim();
+    if (dto.code !== undefined) roomType.code = dto.code.toUpperCase().trim();
+    if (dto.basePricePerNight !== undefined) {
+      roomType.basePricePerNight = Number(dto.basePricePerNight) || 0;
+    }
+    if (dto.hourlyRate !== undefined) {
+      roomType.hourlyRate =
+        dto.hourlyRate !== null &&
+        String(dto.hourlyRate).trim() !== '' &&
+        Number(dto.hourlyRate) > 0
+          ? Number(Number(dto.hourlyRate).toFixed(2))
+          : null;
+    }
+    if (dto.maxOccupancy !== undefined) {
+      roomType.maxOccupancy = Math.max(1, Number(dto.maxOccupancy) || 1);
+    }
+    if (dto.bedType !== undefined) roomType.bedType = dto.bedType;
+    if (dto.amenities !== undefined) roomType.amenities = dto.amenities;
+    if (dto.description !== undefined) roomType.description = dto.description;
+
     return repo.save(roomType);
   }
 
@@ -444,6 +666,7 @@ export class PmsService {
       fullName: string;
       email?: string;
       phone?: string;
+      homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
       vipLevel?: string;
@@ -461,6 +684,7 @@ export class PmsService {
       fullName: dto.fullName.trim(),
       email: dto.email?.trim() || undefined,
       phone: dto.phone?.trim() || undefined,
+      homeAddress: dto.homeAddress?.trim() || undefined,
       passportOrId: dto.passportOrId?.trim() || undefined,
       nationality: dto.nationality?.trim() || undefined,
       vipLevel: dto.vipLevel || 'STANDARD',
@@ -582,12 +806,17 @@ export class PmsService {
       guestName: string;
       guestEmail?: string;
       guestPhone?: string;
+      guestHomeAddress?: string;
+      homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
       roomTypeId: string;
       roomId?: string;
       checkInDate: string;
       checkOutDate: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | string | null;
       adultsCount?: number;
       childrenCount?: number;
       totalGuests?: number;
@@ -609,6 +838,7 @@ export class PmsService {
 
     try {
       // 1. Resolve or create Guest
+      const resolvedAddress = (dto.guestHomeAddress ?? dto.homeAddress)?.trim() || undefined;
       let guest = await queryRunner.manager.getRepository(Guest).findOne({
         where: {
           tenantId,
@@ -624,13 +854,24 @@ export class PmsService {
           fullName: dto.guestName.trim(),
           email: dto.guestEmail?.trim() || undefined,
           phone: dto.guestPhone?.trim() || undefined,
+          homeAddress: resolvedAddress,
           passportOrId: guestConfig.passportOrId,
           nationality: guestConfig.nationality,
         });
         guest = await queryRunner.manager.getRepository(Guest).save(guest);
-      } else if (guestConfig.passportOrId && !guest.passportOrId) {
-        guest.passportOrId = guestConfig.passportOrId;
-        guest = await queryRunner.manager.getRepository(Guest).save(guest);
+      } else {
+        let guestDirty = false;
+        if (guestConfig.passportOrId && !guest.passportOrId) {
+          guest.passportOrId = guestConfig.passportOrId;
+          guestDirty = true;
+        }
+        if (resolvedAddress) {
+          guest.homeAddress = resolvedAddress;
+          guestDirty = true;
+        }
+        if (guestDirty) {
+          guest = await queryRunner.manager.getRepository(Guest).save(guest);
+        }
       }
 
       // 2. Resolve RoomType & Rates
@@ -649,19 +890,16 @@ export class PmsService {
         }
       }
 
-      // 3. Compute nights
-      const start = new Date(dto.checkInDate);
-      const end = new Date(dto.checkOutDate);
-      if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-        throw new BadRequestException('Invalid check-in or check-out date format');
-      }
-      if (end.getTime() <= start.getTime()) {
-        throw new BadRequestException('Check-out date must be strictly after check-in date');
-      }
-      const diffTime = end.getTime() - start.getTime();
-      const nightsCount = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-      const nightlyRate = Number(roomType.basePricePerNight);
-      const totalAmount = Number((nightsCount * nightlyRate).toFixed(2));
+      // 3. Compute schedule & pricing (Overnight or Time-Based Short Stay)
+      const schedule = this.resolveStayScheduleAndPricing({
+        checkInDate: dto.checkInDate,
+        checkOutDate: dto.checkOutDate,
+        checkInTime: dto.checkInTime,
+        checkOutTime: dto.checkOutTime,
+        customTotalAmount: dto.customTotalAmount,
+        basePricePerNight: Number(roomType.basePricePerNight),
+        hourlyRate: roomType.hourlyRate,
+      });
 
       // 4. Generate Reservation Number
       const count = await queryRunner.manager
@@ -679,11 +917,15 @@ export class PmsService {
         roomId: dto.roomId || undefined,
         checkInDate: dto.checkInDate,
         checkOutDate: dto.checkOutDate,
-        nightsCount,
+        stayType: schedule.stayType,
+        checkInTime: schedule.checkInTime,
+        checkOutTime: schedule.checkOutTime,
+        durationHours: schedule.durationHours,
+        nightsCount: schedule.nightsCount,
         adultsCount: guestConfig.adultsCount,
         childrenCount: guestConfig.childrenCount,
-        nightlyRate,
-        totalAmount,
+        nightlyRate: schedule.nightlyRate,
+        totalAmount: schedule.totalAmount,
         depositPaid: Number(dto.depositPaid) || 0,
         status: ReservationStatus.CONFIRMED,
         source: dto.source || 'DIRECT',
@@ -713,7 +955,10 @@ export class PmsService {
         details: JSON.stringify({
           reservationNumber,
           guest: guest.fullName,
-          totalAmount,
+          stayType: schedule.stayType,
+          checkInTime: schedule.checkInTime,
+          checkOutTime: schedule.checkOutTime,
+          totalAmount: schedule.totalAmount,
         }),
       });
 
@@ -741,6 +986,7 @@ export class PmsService {
       nationality?: string;
       phone?: string;
       email?: string;
+      homeAddress?: string;
       specialRequests?: string;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
     },
@@ -858,6 +1104,10 @@ export class PmsService {
           guest.email = guestUpdates.email.trim() || guest.email;
           guestDirty = true;
         }
+        if (guestUpdates.homeAddress !== undefined) {
+          guest.homeAddress = guestUpdates.homeAddress.trim() || guest.homeAddress;
+          guestDirty = true;
+        }
         if (guestDirty) {
           await queryRunner.manager.getRepository(Guest).save(guest);
         }
@@ -938,11 +1188,16 @@ export class PmsService {
       guestName: string;
       guestEmail?: string;
       guestPhone?: string;
+      guestHomeAddress?: string;
+      homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
       roomId: string;
       checkInDate?: string;
       checkOutDate: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | string | null;
       adultsCount?: number;
       childrenCount?: number;
       totalGuests?: number;
@@ -973,20 +1228,23 @@ export class PmsService {
         where: { id: propertyId, tenantId },
       });
       const checkInDate = dto.checkInDate || this.getPropertyDateStr(prop?.timezone);
-      const start = new Date(checkInDate);
-      const end = new Date(dto.checkOutDate);
-      if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-        throw new BadRequestException('Invalid check-in or check-out date format');
-      }
-      if (end.getTime() <= start.getTime()) {
-        throw new BadRequestException('Check-out date must be strictly after check-in date');
-      }
 
       const room = await queryRunner.manager.getRepository(Room).findOne({
         where: { id: dto.roomId, tenantId, propertyId },
         relations: { roomType: true },
       });
       if (!room) throw new NotFoundException('Selected room not found on this property');
+
+      const schedule = this.resolveStayScheduleAndPricing({
+        checkInDate,
+        checkOutDate: dto.checkOutDate,
+        checkInTime: dto.checkInTime,
+        checkOutTime: dto.checkOutTime,
+        customTotalAmount: dto.customTotalAmount,
+        basePricePerNight: Number(room.roomType?.basePricePerNight || 0),
+        hourlyRate: room.roomType?.hourlyRate ?? null,
+      });
+
       if (room.status !== RoomStatus.AVAILABLE) {
         throw new BadRequestException(`Room ${room.roomNumber} is currently ${room.status}`);
       }
@@ -999,6 +1257,7 @@ export class PmsService {
         );
       }
 
+      const resolvedAddress = (dto.guestHomeAddress ?? dto.homeAddress)?.trim() || undefined;
       const guestRepo = queryRunner.manager.getRepository(Guest);
       let guest = await guestRepo.findOne({
         where: { tenantId, propertyId, fullName: dto.guestName.trim() },
@@ -1010,12 +1269,14 @@ export class PmsService {
           fullName: dto.guestName.trim(),
           email: dto.guestEmail?.trim() || undefined,
           phone: dto.guestPhone?.trim() || undefined,
+          homeAddress: resolvedAddress,
           passportOrId: guestConfig.passportOrId,
           nationality: guestConfig.nationality,
         });
       } else {
         if (dto.guestEmail?.trim()) guest.email = dto.guestEmail.trim();
         if (dto.guestPhone?.trim()) guest.phone = dto.guestPhone.trim();
+        if (resolvedAddress) guest.homeAddress = resolvedAddress;
         if (guestConfig.passportOrId) guest.passportOrId = guestConfig.passportOrId;
         if (!guestConfig.isSimplified && guestConfig.nationality) {
           guest.nationality = guestConfig.nationality;
@@ -1023,12 +1284,6 @@ export class PmsService {
       }
       guest = await guestRepo.save(guest);
 
-      const nightsCount = Math.max(
-        1,
-        Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
-      );
-      const nightlyRate = Number(room.roomType?.basePricePerNight || 0);
-      const totalAmount = Number((nightsCount * nightlyRate).toFixed(2));
       const depositPaid = Math.max(0, Number(dto.depositPaid || 0));
 
       const resRepo = queryRunner.manager.getRepository(Reservation);
@@ -1045,11 +1300,15 @@ export class PmsService {
           roomId: room.id,
           checkInDate,
           checkOutDate: dto.checkOutDate,
-          nightsCount,
+          stayType: schedule.stayType,
+          checkInTime: schedule.checkInTime,
+          checkOutTime: schedule.checkOutTime,
+          durationHours: schedule.durationHours,
+          nightsCount: schedule.nightsCount,
           adultsCount: guestConfig.adultsCount,
           childrenCount: guestConfig.childrenCount,
-          nightlyRate,
-          totalAmount,
+          nightlyRate: schedule.nightlyRate,
+          totalAmount: schedule.totalAmount,
           depositPaid,
           status: ReservationStatus.CHECKED_IN,
           source: 'WALK_IN',
@@ -1254,7 +1513,12 @@ export class PmsService {
     rawTenantId: string,
     rawPropertyId: string,
     reservationId: string,
-    dto: { checkOutDate: string; reason?: string },
+    dto: {
+      checkOutDate: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | string | null;
+      reason?: string;
+    },
     userId: string,
   ) {
     if (!dto.checkOutDate) {
@@ -1273,6 +1537,7 @@ export class PmsService {
       const resRepo = queryRunner.manager.getRepository(Reservation);
       const reservation = await resRepo.findOne({
         where: { id: reservationId, tenantId, propertyId },
+        relations: { roomType: true },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
       if (
@@ -1284,37 +1549,55 @@ export class PmsService {
         );
       }
 
-      const start = new Date(reservation.checkInDate);
-      const newEnd = new Date(dto.checkOutDate);
-      if (isNaN(start.getTime()) || isNaN(newEnd.getTime())) {
-        throw new BadRequestException('Invalid check-out date format');
-      }
-      if (newEnd.getTime() <= start.getTime()) {
-        throw new BadRequestException('Check-out date must be strictly after check-in date');
-      }
+      const effectiveCheckOutTime =
+        dto.checkOutTime !== undefined
+          ? dto.checkOutTime
+          : reservation.checkOutTime ?? undefined;
 
-      const newNights = Math.max(
-        1,
-        Math.ceil((newEnd.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
-      );
+      const schedule = this.resolveStayScheduleAndPricing({
+        checkInDate: reservation.checkInDate,
+        checkOutDate: dto.checkOutDate,
+        checkInTime: reservation.checkInTime ?? undefined,
+        checkOutTime: effectiveCheckOutTime,
+        customTotalAmount: dto.customTotalAmount,
+        basePricePerNight: Number(
+          reservation.stayType === StayType.OVERNIGHT
+            ? reservation.nightlyRate
+            : reservation.roomType?.basePricePerNight ?? reservation.nightlyRate,
+        ),
+        hourlyRate:
+          reservation.stayType === StayType.SHORT_STAY
+            ? Number(reservation.nightlyRate || reservation.roomType?.hourlyRate || 0) || null
+            : reservation.roomType?.hourlyRate ?? null,
+      });
+
       const oldNights = Number(reservation.nightsCount);
-      const deltaNights = newNights - oldNights;
-      if (deltaNights === 0 && dto.checkOutDate === reservation.checkOutDate) {
+      const oldTotal = Number(reservation.totalAmount);
+      const oldCheckOut = reservation.checkOutDate;
+      const oldCheckOutTime = reservation.checkOutTime;
+      const lodgingDelta = Number((schedule.totalAmount - oldTotal).toFixed(2));
+      const deltaNights = schedule.nightsCount - oldNights;
+
+      if (
+        lodgingDelta === 0 &&
+        dto.checkOutDate === oldCheckOut &&
+        schedule.checkOutTime === oldCheckOutTime
+      ) {
         await queryRunner.rollbackTransaction();
         return { reservation, folio: null };
       }
 
-      const nightlyRate = Number(reservation.nightlyRate);
-      const lodgingDelta = Number((deltaNights * nightlyRate).toFixed(2));
-      const oldCheckOut = reservation.checkOutDate;
-
       reservation.checkOutDate = dto.checkOutDate;
-      reservation.nightsCount = newNights;
-      reservation.totalAmount = Number((newNights * nightlyRate).toFixed(2));
+      reservation.checkOutTime = schedule.checkOutTime;
+      reservation.stayType = schedule.stayType;
+      reservation.durationHours = schedule.durationHours;
+      reservation.nightsCount = schedule.nightsCount;
+      reservation.nightlyRate = schedule.nightlyRate;
+      reservation.totalAmount = schedule.totalAmount;
       await resRepo.save(reservation);
 
       let savedFolio: GuestFolio | null = null;
-      if (reservation.status === ReservationStatus.CHECKED_IN && deltaNights !== 0) {
+      if (reservation.status === ReservationStatus.CHECKED_IN && lodgingDelta !== 0) {
         const folioRepo = queryRunner.manager.getRepository(GuestFolio);
         const folio = await folioRepo.findOne({
           where: { reservationId: reservation.id, tenantId, propertyId },
@@ -1334,13 +1617,17 @@ export class PmsService {
           } = this.computeLodgingBreakdown(lodgingDelta, prop);
 
           const itemRepo = queryRunner.manager.getRepository(FolioItem);
-          const actionLabel = deltaNights > 0 ? 'Stay Extension' : 'Early Departure Credit';
+          const actionLabel = lodgingDelta > 0 ? 'Stay Extension' : 'Early Departure Credit';
+          const descriptionDetail =
+            schedule.stayType === StayType.SHORT_STAY
+              ? `${actionLabel} (Short Stay → ${this.formatTime12h(schedule.checkOutTime)}, ${schedule.durationHours} hrs)`
+              : `${actionLabel} (${Math.abs(deltaNights)} ${
+                  Math.abs(deltaNights) === 1 ? 'Night' : 'Nights'
+                } @ ${currencyPrefix} ${schedule.nightlyRate.toFixed(2)}/night)`;
           await itemRepo.save({
             folioId: folio.id,
-            chargeType: deltaNights > 0 ? FolioChargeType.ROOM_CHARGE : FolioChargeType.OTHER,
-            description: `${actionLabel} (${Math.abs(deltaNights)} ${
-              Math.abs(deltaNights) === 1 ? 'Night' : 'Nights'
-            } @ ${currencyPrefix} ${nightlyRate.toFixed(2)}/night)`,
+            chargeType: lodgingDelta > 0 ? FolioChargeType.ROOM_CHARGE : FolioChargeType.OTHER,
+            description: descriptionDetail,
             amount: lodgingDelta,
             referenceId: `EXT-${reservation.reservationNumber}`,
           });
@@ -1382,8 +1669,11 @@ export class PmsService {
           reservationNumber: reservation.reservationNumber,
           oldCheckOut,
           newCheckOut: dto.checkOutDate,
+          oldCheckOutTime,
+          newCheckOutTime: schedule.checkOutTime,
+          stayType: schedule.stayType,
           oldNights,
-          newNights,
+          newNights: schedule.nightsCount,
           reason: dto.reason?.trim() || 'Guest stay adjustment',
         }),
       });

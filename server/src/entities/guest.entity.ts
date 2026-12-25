@@ -40,6 +40,9 @@ export class Guest {
   @Column({ length: 50, nullable: true })
   phone: string;
 
+  @Column({ name: 'home_address', type: 'text', nullable: true })
+  homeAddress: string;
+
   @Column({ name: 'passport_or_id', length: 60, nullable: true })
   passportOrId: string;
 

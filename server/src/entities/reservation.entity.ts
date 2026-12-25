@@ -22,6 +22,11 @@ export enum ReservationStatus {
   NO_SHOW = 'NO_SHOW',
 }
 
+export enum StayType {
+  OVERNIGHT = 'OVERNIGHT',
+  SHORT_STAY = 'SHORT_STAY',
+}
+
 @Entity('reservations')
 @Index(['tenantId', 'propertyId'])
 @Index(['propertyId', 'reservationNumber'], { unique: true })
@@ -72,6 +77,29 @@ export class Reservation {
 
   @Column({ name: 'check_out_date', type: 'date' })
   checkOutDate: string;
+
+  @Column({
+    name: 'stay_type',
+    type: 'enum',
+    enum: StayType,
+    default: StayType.OVERNIGHT,
+  })
+  stayType: StayType;
+
+  @Column({ name: 'check_in_time', length: 10, nullable: true })
+  checkInTime: string | null;
+
+  @Column({ name: 'check_out_time', length: 10, nullable: true })
+  checkOutTime: string | null;
+
+  @Column({
+    name: 'duration_hours',
+    type: 'decimal',
+    precision: 6,
+    scale: 2,
+    nullable: true,
+  })
+  durationHours: number | null;
 
   @Column({ name: 'nights_count', type: 'int', default: 1 })
   nightsCount: number;

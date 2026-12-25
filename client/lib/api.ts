@@ -647,6 +647,7 @@ export const pmsApi = {
     name: string;
     code?: string;
     basePricePerNight: number;
+    hourlyRate?: number | null;
     maxOccupancy?: number;
     bedType?: string;
     amenities?: string;
@@ -654,6 +655,25 @@ export const pmsApi = {
   }) {
     return apiRequest('/api/pms/room-types', {
       method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateRoomType(
+    roomTypeId: string,
+    data: {
+      name?: string;
+      code?: string;
+      basePricePerNight?: number;
+      hourlyRate?: number | null;
+      maxOccupancy?: number;
+      bedType?: string;
+      amenities?: string;
+      description?: string;
+    },
+  ) {
+    return apiRequest(`/api/pms/room-types/${roomTypeId}`, {
+      method: 'PATCH',
       body: JSON.stringify(data),
     });
   },
@@ -710,6 +730,7 @@ export const pmsApi = {
     fullName: string;
     email?: string;
     phone?: string;
+    homeAddress?: string;
     passportOrId?: string;
     nationality?: string;
     vipLevel?: string;
@@ -733,12 +754,16 @@ export const pmsApi = {
     guestName: string;
     guestEmail?: string;
     guestPhone?: string;
+    guestHomeAddress?: string;
     passportOrId?: string;
     nationality?: string;
     roomTypeId: string;
     roomId?: string;
     checkInDate: string;
     checkOutDate: string;
+    checkInTime?: string;
+    checkOutTime?: string;
+    customTotalAmount?: number | null;
     adultsCount?: number;
     childrenCount?: number;
     totalGuests?: number;
@@ -766,11 +791,15 @@ export const pmsApi = {
     guestName: string;
     guestEmail?: string;
     guestPhone?: string;
+    guestHomeAddress?: string;
     passportOrId?: string;
     nationality?: string;
     roomId: string;
     checkInDate?: string;
     checkOutDate: string;
+    checkInTime?: string;
+    checkOutTime?: string;
+    customTotalAmount?: number | null;
     adultsCount?: number;
     childrenCount?: number;
     totalGuests?: number;
@@ -792,6 +821,7 @@ export const pmsApi = {
       nationality?: string;
       phone?: string;
       email?: string;
+      homeAddress?: string;
       specialRequests?: string;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
     },
@@ -820,7 +850,12 @@ export const pmsApi = {
 
   async adjustStayDates(
     reservationId: string,
-    data: { checkOutDate: string; reason?: string },
+    data: {
+      checkOutDate: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | null;
+      reason?: string;
+    },
   ) {
     return apiRequest(`/api/pms/reservations/${reservationId}/dates`, {
       method: 'PATCH',

@@ -46,6 +46,15 @@ export class RoomType {
   })
   basePricePerNight: number;
 
+  @Column({
+    name: 'hourly_rate',
+    type: 'decimal',
+    precision: 10,
+    scale: 2,
+    nullable: true,
+  })
+  hourlyRate: number | null;
+
   @Column({ name: 'max_occupancy', type: 'int', default: 2 })
   maxOccupancy: number;
 

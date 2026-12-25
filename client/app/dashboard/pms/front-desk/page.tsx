@@ -39,6 +39,9 @@ import {
   FrontDeskReservation,
   GuestFolioDetail,
   formatMoney,
+  formatStayDuration,
+  formatStayWindow,
+  formatTime12h,
   getErrorMessage,
 } from './components/frontDeskUtils';
 
@@ -101,6 +104,7 @@ function FrontDeskContent() {
     nationality: '',
     phone: '',
     email: '',
+    homeAddress: '',
     specialRequests: '',
   });
   const [checkingIn, setCheckingIn] = useState(false);
@@ -127,6 +131,8 @@ function FrontDeskContent() {
     useState<FrontDeskReservation | null>(null);
   const [adjustDatesForm, setAdjustDatesForm] = useState({
     checkOutDate: '',
+    checkOutTime: '',
+    customTotalAmount: '',
     reason: '',
   });
   const [adjustingDates, setAdjustingDates] = useState(false);
@@ -177,6 +183,7 @@ function FrontDeskContent() {
       nationality: reservation.guest?.nationality || '',
       phone: reservation.guest?.phone || '',
       email: reservation.guest?.email || '',
+      homeAddress: reservation.guest?.homeAddress || '',
       specialRequests: reservation.specialRequests || '',
     });
     setCheckInAdditionalIds(
@@ -301,6 +308,7 @@ function FrontDeskContent() {
         nationality: isSimplifiedGuestMode ? undefined : checkInForm.nationality,
         phone: checkInForm.phone,
         email: checkInForm.email,
+        homeAddress: checkInForm.homeAddress.trim() || undefined,
         specialRequests: checkInForm.specialRequests,
         additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
       });
@@ -347,6 +355,8 @@ function FrontDeskContent() {
     setAdjustDatesModalRes(reservation);
     setAdjustDatesForm({
       checkOutDate: reservation.checkOutDate || '',
+      checkOutTime: reservation.checkOutTime || '11:00',
+      customTotalAmount: '',
       reason: '',
     });
   };
@@ -356,7 +366,15 @@ function FrontDeskContent() {
     if (!adjustDatesModalRes || !adjustDatesForm.checkOutDate) return;
     setAdjustingDates(true);
     try {
-      await pmsApi.adjustStayDates(adjustDatesModalRes.id, adjustDatesForm);
+      await pmsApi.adjustStayDates(adjustDatesModalRes.id, {
+        checkOutDate: adjustDatesForm.checkOutDate,
+        checkOutTime: adjustDatesForm.checkOutTime || undefined,
+        customTotalAmount:
+          adjustDatesForm.customTotalAmount.trim() !== ''
+            ? Number(adjustDatesForm.customTotalAmount)
+            : undefined,
+        reason: adjustDatesForm.reason,
+      });
       const resId = adjustDatesModalRes.id;
       setAdjustDatesModalRes(null);
       await fetchOverview();
@@ -823,13 +841,16 @@ function FrontDeskContent() {
                             </div>
                           </td>
                           <td className="px-5 py-3.5 font-mono text-[11px] text-[#0F172A]">
-                            <div>
-                              {res.checkInDate} → {res.checkOutDate}
-                            </div>
-                            <div className="text-[10px] text-[#64748B]">
-                              {res.nightsCount} {res.nightsCount === 1 ? 'nt' : 'nts'}
+                            <div>{formatStayWindow(res)}</div>
+                            <div className="text-[10px] text-[#64748B] flex items-center gap-1.5 mt-0.5">
+                              <span>{formatStayDuration(res)}</span>
+                              {res.stayType === 'SHORT_STAY' && (
+                                <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 font-bold">
+                                  DAY-USE
+                                </span>
+                              )}
                               {isOverdueOut && (
-                                <span className="ml-1.5 px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 font-bold">
+                                <span className="px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 font-bold">
                                   OVERDUE OUT
                                 </span>
                               )}
@@ -930,10 +951,13 @@ function FrontDeskContent() {
                             </div>
                           </td>
                           <td className="px-5 py-3.5 font-mono text-[11px] text-[#0F172A]">
-                            <div className="flex items-center gap-1.5">
-                              <span>
-                                {res.checkInDate} → {res.checkOutDate}
-                              </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{formatStayWindow(res)}</span>
+                              {res.stayType === 'SHORT_STAY' && (
+                                <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 text-[9.5px] font-bold">
+                                  SHORT STAY
+                                </span>
+                              )}
                               {isToday && (
                                 <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 text-[9.5px] font-bold">
                                   TODAY
@@ -946,7 +970,7 @@ function FrontDeskContent() {
                               )}
                             </div>
                             <div className="text-[10px] text-[#64748B]">
-                              {res.nightsCount} {res.nightsCount === 1 ? 'nt' : 'nts'} ·{' '}
+                              {formatStayDuration(res)} ·{' '}
                               {res.adultsCount}A/{res.childrenCount}C
                             </div>
                           </td>
@@ -1044,6 +1068,16 @@ function FrontDeskContent() {
                           </td>
                           <td className="px-5 py-3.5 font-mono text-[11px]">
                             {res.checkOutDate}
+                            {res.checkOutTime && (
+                              <span className="ml-1 text-[#00C48C] font-bold">
+                                {formatTime12h(res.checkOutTime)}
+                              </span>
+                            )}
+                            {res.stayType === 'SHORT_STAY' && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 text-[9.5px] font-bold">
+                                SHORT STAY
+                              </span>
+                            )}
                             {isOverdue && (
                               <span className="ml-1.5 px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 text-[9.5px] font-bold">
                                 OVERDUE
@@ -1128,7 +1162,8 @@ function FrontDeskContent() {
                           {res.room ? `#${res.room.roomNumber}` : '—'} · {res.roomType?.name}
                         </td>
                         <td className="px-5 py-3.5 font-mono text-[11px]">
-                          {res.checkInDate} → {res.checkOutDate}
+                          <div>{formatStayWindow(res)}</div>
+                          <div className="text-[10px] text-[#64748B]">{formatStayDuration(res)}</div>
                         </td>
                         <td className="px-5 py-3.5 text-right font-mono font-bold text-[#0F172A]">
                           {formatMoney(
@@ -1237,8 +1272,7 @@ function FrontDeskContent() {
               <div className="flex justify-between">
                 <span className="text-[#64748B]">Stay Duration:</span>
                 <span className="font-semibold text-[#0F172A]">
-                  {selectedResForCheckIn.checkInDate} → {selectedResForCheckIn.checkOutDate} (
-                  {selectedResForCheckIn.nightsCount} Nights)
+                  {formatStayWindow(selectedResForCheckIn)} ({formatStayDuration(selectedResForCheckIn)})
                 </span>
               </div>
               <div className="flex justify-between">
@@ -1363,6 +1397,17 @@ function FrontDeskContent() {
                     className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1">Home Address</label>
+                <input
+                  type="text"
+                  value={checkInForm.homeAddress}
+                  onChange={(e) => setCheckInForm({ ...checkInForm, homeAddress: e.target.value })}
+                  placeholder="e.g. No. 45, Main Street, Balangoda"
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
+                />
               </div>
 
               <div>
@@ -1505,35 +1550,75 @@ function FrontDeskContent() {
             </div>
             <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs mb-4 space-y-1">
               <div className="flex justify-between">
-                <span className="text-[#64748B]">Check-In Date:</span>
-                <span className="font-mono font-bold">{adjustDatesModalRes.checkInDate}</span>
+                <span className="text-[#64748B]">Check-In:</span>
+                <span className="font-mono font-bold">
+                  {adjustDatesModalRes.checkInDate}
+                  {adjustDatesModalRes.checkInTime
+                    ? ` · ${formatTime12h(adjustDatesModalRes.checkInTime)}`
+                    : ''}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#64748B]">Current Check-Out:</span>
                 <span className="font-mono font-bold">
-                  {adjustDatesModalRes.checkOutDate} ({adjustDatesModalRes.nightsCount} nts)
+                  {adjustDatesModalRes.checkOutDate}
+                  {adjustDatesModalRes.checkOutTime
+                    ? ` · ${formatTime12h(adjustDatesModalRes.checkOutTime)}`
+                    : ''}{' '}
+                  ({formatStayDuration(adjustDatesModalRes)})
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#64748B]">Nightly Rate:</span>
+                <span className="text-[#64748B]">Current Lodging Total:</span>
                 <span className="font-mono font-bold">
-                  {formatMoney(adjustDatesModalRes.nightlyRate, currency)}
+                  {formatMoney(adjustDatesModalRes.totalAmount, currency)}
                 </span>
               </div>
             </div>
             <form onSubmit={handleExecuteAdjustDates} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#334155] mb-1">
+                    New Check-Out Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={adjustDatesForm.checkOutDate}
+                    onChange={(e) =>
+                      setAdjustDatesForm({ ...adjustDatesForm, checkOutDate: e.target.value })
+                    }
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#334155] mb-1">
+                    New Check-Out Time
+                  </label>
+                  <input
+                    type="time"
+                    value={adjustDatesForm.checkOutTime}
+                    onChange={(e) =>
+                      setAdjustDatesForm({ ...adjustDatesForm, checkOutTime: e.target.value })
+                    }
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                  />
+                </div>
+              </div>
               <div>
                 <label className="block text-xs font-bold text-[#334155] mb-1">
-                  New Check-Out Date *
+                  Custom New Total Lodging Amount (Optional)
                 </label>
                 <input
-                  type="date"
-                  required
-                  value={adjustDatesForm.checkOutDate}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={adjustDatesForm.customTotalAmount}
                   onChange={(e) =>
-                    setAdjustDatesForm({ ...adjustDatesForm, checkOutDate: e.target.value })
+                    setAdjustDatesForm({ ...adjustDatesForm, customTotalAmount: e.target.value })
                   }
-                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                  placeholder="Leave empty to auto-calculate"
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono"
                 />
               </div>
               <div>

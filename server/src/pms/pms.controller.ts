@@ -42,6 +42,7 @@ export class PmsController {
       name: string;
       code?: string;
       basePricePerNight: number;
+      hourlyRate?: number | null;
       maxOccupancy?: number;
       bedType?: string;
       amenities?: string;
@@ -49,6 +50,30 @@ export class PmsController {
     },
   ) {
     return this.pmsService.createRoomType(req.user.tenantId, this.getPropId(req)!, dto);
+  }
+
+  @Patch('room-types/:id')
+  updateRoomType(
+    @Request() req: any,
+    @Param('id') roomTypeId: string,
+    @Body()
+    dto: {
+      name?: string;
+      code?: string;
+      basePricePerNight?: number;
+      hourlyRate?: number | null;
+      maxOccupancy?: number;
+      bedType?: string;
+      amenities?: string;
+      description?: string;
+    },
+  ) {
+    return this.pmsService.updateRoomType(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      roomTypeId,
+      dto,
+    );
   }
 
   // 2. Rooms & Cleanliness
@@ -141,6 +166,7 @@ export class PmsController {
       fullName: string;
       email?: string;
       phone?: string;
+      homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
       vipLevel?: string;
@@ -173,12 +199,17 @@ export class PmsController {
       guestName: string;
       guestEmail?: string;
       guestPhone?: string;
+      guestHomeAddress?: string;
+      homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
       roomTypeId: string;
       roomId?: string;
       checkInDate: string;
       checkOutDate: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | string | null;
       adultsCount?: number;
       childrenCount?: number;
       totalGuests?: number;
@@ -228,11 +259,16 @@ export class PmsController {
       guestName: string;
       guestEmail?: string;
       guestPhone?: string;
+      guestHomeAddress?: string;
+      homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
       roomId: string;
       checkInDate?: string;
       checkOutDate: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | string | null;
       adultsCount?: number;
       childrenCount?: number;
       totalGuests?: number;
@@ -261,6 +297,7 @@ export class PmsController {
       nationality?: string;
       phone?: string;
       email?: string;
+      homeAddress?: string;
       specialRequests?: string;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
     },
@@ -276,6 +313,7 @@ export class PmsController {
         nationality: dto.nationality,
         phone: dto.phone,
         email: dto.email,
+        homeAddress: dto.homeAddress,
         specialRequests: dto.specialRequests,
         additionalGuestIds: dto.additionalGuestIds,
       },
@@ -317,7 +355,13 @@ export class PmsController {
   adjustStayDates(
     @Request() req: any,
     @Param('id') reservationId: string,
-    @Body() dto: { checkOutDate: string; reason?: string },
+    @Body()
+    dto: {
+      checkOutDate: string;
+      checkOutTime?: string;
+      customTotalAmount?: number | string | null;
+      reason?: string;
+    },
   ) {
     return this.pmsService.adjustStayDates(
       req.user.tenantId,

@@ -18,6 +18,7 @@ export interface RoomTypeInfo {
   name: string;
   code?: string;
   basePricePerNight: number;
+  hourlyRate?: number | null;
 }
 
 export interface FrontDeskRoom {
@@ -36,6 +37,7 @@ export interface FrontDeskGuest {
   fullName: string;
   email?: string;
   phone?: string;
+  homeAddress?: string;
   passportOrId?: string;
   nationality?: string;
   vipLevel?: string;
@@ -58,6 +60,10 @@ export interface FrontDeskReservation {
   roomId?: string;
   checkInDate: string;
   checkOutDate: string;
+  stayType?: 'OVERNIGHT' | 'SHORT_STAY' | string;
+  checkInTime?: string | null;
+  checkOutTime?: string | null;
+  durationHours?: number | null;
   nightsCount: number;
   adultsCount: number;
   childrenCount: number;
@@ -211,6 +217,10 @@ export interface DailySheetDeparture {
   roomType: string;
   checkInDate: string;
   checkOutDate: string;
+  stayType?: 'OVERNIGHT' | 'SHORT_STAY' | string;
+  checkInTime?: string | null;
+  checkOutTime?: string | null;
+  durationHours?: number | null;
   nightsCount: number;
   totalCharges: number;
   totalPayments: number;
@@ -325,6 +335,53 @@ export function formatTimeOnly(value?: string | Date | null): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export function formatTime12h(time?: string | null): string {
+  if (!time) return '';
+  const match = /^(\d{2}):(\d{2})$/.exec(String(time).trim());
+  if (!match) return String(time);
+  const h = Number(match[1]);
+  const m = match[2];
+  const period = h >= 12 ? 'PM' : 'AM';
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${hour12}:${m} ${period}`;
+}
+
+export function formatStayWindow(res?: {
+  checkInDate?: string;
+  checkOutDate?: string;
+  stayType?: string;
+  checkInTime?: string | null;
+  checkOutTime?: string | null;
+} | null): string {
+  if (!res) return '—';
+  const inDate = res.checkInDate || '';
+  const outDate = res.checkOutDate || '';
+  const inTime = res.checkInTime ? formatTime12h(res.checkInTime) : '';
+  const outTime = res.checkOutTime ? formatTime12h(res.checkOutTime) : '';
+  if (res.stayType === 'SHORT_STAY' || (inDate && inDate === outDate)) {
+    if (inTime && outTime) return `${inDate} · ${inTime} → ${outTime}`;
+    return inDate || '—';
+  }
+  const left = inTime ? `${inDate} ${inTime}` : inDate;
+  const right = outTime ? `${outDate} ${outTime}` : outDate;
+  return `${left} → ${right}`;
+}
+
+export function formatStayDuration(res?: {
+  stayType?: string;
+  nightsCount?: number;
+  durationHours?: number | null;
+} | null): string {
+  if (!res) return '';
+  if (res.stayType === 'SHORT_STAY') {
+    const hrs = Number(res.durationHours || 0);
+    const hrsLabel = Number.isInteger(hrs) ? String(hrs) : hrs.toFixed(1);
+    return `Short Stay · ${hrsLabel} ${hrs === 1 ? 'hr' : 'hrs'}`;
+  }
+  const n = Number(res.nightsCount || 1);
+  return `${n} ${n === 1 ? 'Night' : 'Nights'}`;
 }
 
 function escapeCsvCell(value: unknown): string {

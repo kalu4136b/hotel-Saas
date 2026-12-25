@@ -8,6 +8,11 @@ import AdditionalGuestIdsSection, {
   AdditionalGuestIdEntry,
 } from '../front-desk/components/AdditionalGuestIdsSection';
 import {
+  formatStayDuration,
+  formatStayWindow,
+  formatTime12h,
+} from '../front-desk/components/frontDeskUtils';
+import {
   CalendarCheck,
   Plus,
   Search,
@@ -44,12 +49,16 @@ export default function ReservationsPage() {
     guestName: '',
     guestEmail: '',
     guestPhone: '',
+    guestHomeAddress: '',
     passportOrId: '',
     nationality: 'United States',
     roomTypeId: '',
     roomId: '',
     checkInDate: new Date().toISOString().split('T')[0],
     checkOutDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    checkInTime: '14:00',
+    checkOutTime: '11:00',
+    customTotalAmount: '',
     adultsCount: 2,
     childrenCount: 0,
     depositPaid: 0,
@@ -95,8 +104,74 @@ export default function ReservationsPage() {
     }
   };
 
+  const isBookingSameDay =
+    Boolean(newBooking.checkInDate) &&
+    Boolean(newBooking.checkOutDate) &&
+    newBooking.checkInDate === newBooking.checkOutDate;
+
+  const bookingShortStayHours = (() => {
+    if (!isBookingSameDay || !newBooking.checkInTime || !newBooking.checkOutTime) return 0;
+    const s = new Date(`${newBooking.checkInDate}T${newBooking.checkInTime}:00`).getTime();
+    const e = new Date(`${newBooking.checkOutDate}T${newBooking.checkOutTime}:00`).getTime();
+    if (isNaN(s) || isNaN(e) || e <= s) return 0;
+    return Number(((e - s) / (1000 * 60 * 60)).toFixed(2));
+  })();
+
+  const selectedBookingRoomType = roomTypes.find((rt) => rt.id === newBooking.roomTypeId);
+  const bookingNights =
+    !isBookingSameDay && newBooking.checkInDate && newBooking.checkOutDate
+      ? Math.max(
+          1,
+          Math.ceil(
+            (new Date(newBooking.checkOutDate).getTime() -
+              new Date(newBooking.checkInDate).getTime()) /
+              86400000,
+          ),
+        )
+      : 0;
+
+  const autoBookingTotal = (() => {
+    if (!selectedBookingRoomType) return 0;
+    const nightly = Number(selectedBookingRoomType.basePricePerNight || 0);
+    const hourly =
+      selectedBookingRoomType.hourlyRate != null &&
+      Number(selectedBookingRoomType.hourlyRate) > 0
+        ? Number(selectedBookingRoomType.hourlyRate)
+        : null;
+    if (isBookingSameDay) {
+      if (hourly !== null && bookingShortStayHours > 0) {
+        return Number((bookingShortStayHours * hourly).toFixed(2));
+      }
+      return nightly;
+    }
+    return Number((Math.max(1, bookingNights) * nightly).toFixed(2));
+  })();
+
+  const applyBookingShortStayPreset = (hours: number) => {
+    const baseTime = newBooking.checkInTime || '08:00';
+    const [hh, mm] = baseTime.split(':').map(Number);
+    const startMins = (isNaN(hh) ? 8 : hh) * 60 + (isNaN(mm) ? 0 : mm);
+    const endMins = Math.min(23 * 60 + 59, startMins + hours * 60);
+    const endH = String(Math.floor(endMins / 60)).padStart(2, '0');
+    const endM = String(endMins % 60).padStart(2, '0');
+    setNewBooking((prev) => ({
+      ...prev,
+      checkOutDate: prev.checkInDate,
+      checkInTime: baseTime,
+      checkOutTime: `${endH}:${endM}`,
+    }));
+  };
+
   const handleCreateReservation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newBooking.checkOutDate < newBooking.checkInDate) {
+      alert('Check-out date cannot be before check-in date.');
+      return;
+    }
+    if (isBookingSameDay && (!newBooking.checkInTime || !newBooking.checkOutTime || bookingShortStayHours <= 0)) {
+      alert('For same-day short stays, check-out time must be after check-in time.');
+      return;
+    }
     if (isSimplifiedGuestMode && !newBooking.passportOrId.trim()) {
       alert('Primary guest NIC or Passport number is required.');
       return;
@@ -110,17 +185,25 @@ export default function ReservationsPage() {
           guestName: item.guestName?.trim() || undefined,
         }))
         .filter((item) => item.idNumber.length > 0);
+      const customRateVal =
+        newBooking.customTotalAmount.trim() !== ''
+          ? Number(newBooking.customTotalAmount)
+          : undefined;
 
       await pmsApi.createReservation({
         guestName: newBooking.guestName,
         guestEmail: newBooking.guestEmail,
         guestPhone: newBooking.guestPhone,
+        guestHomeAddress: newBooking.guestHomeAddress.trim() || undefined,
         passportOrId: newBooking.passportOrId,
         nationality: isSimplifiedGuestMode ? undefined : newBooking.nationality,
         roomTypeId: newBooking.roomTypeId,
         roomId: newBooking.roomId || undefined,
         checkInDate: newBooking.checkInDate,
         checkOutDate: newBooking.checkOutDate,
+        checkInTime: newBooking.checkInTime || undefined,
+        checkOutTime: newBooking.checkOutTime || undefined,
+        customTotalAmount: customRateVal,
         adultsCount: totalGuests,
         childrenCount: isSimplifiedGuestMode ? 0 : Number(newBooking.childrenCount),
         totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
@@ -131,6 +214,17 @@ export default function ReservationsPage() {
       });
 
       setAdditionalGuestIds([]);
+      setNewBooking((prev) => ({
+        ...prev,
+        guestName: '',
+        guestEmail: '',
+        guestPhone: '',
+        guestHomeAddress: '',
+        passportOrId: '',
+        customTotalAmount: '',
+        depositPaid: 0,
+        specialRequests: '',
+      }));
       setNewBookingModalOpen(false);
       await loadData();
     } catch (err: any) {
@@ -322,7 +416,7 @@ export default function ReservationsPage() {
                                 {res.guest?.fullName}
                               </div>
                               <div className="text-[10.5px] text-[#64748B]">
-                                {res.guest?.nationality || 'International Guest'}
+                                {res.guest?.homeAddress || res.guest?.nationality || 'Guest'}
                               </div>
                             </div>
                           </div>
@@ -340,11 +434,16 @@ export default function ReservationsPage() {
 
                         {/* Stay Duration */}
                         <td className="px-5 py-3.5">
-                          <div className="font-semibold text-[#0F172A]">
-                            {res.nightsCount} {res.nightsCount === 1 ? 'Night' : 'Nights'}
+                          <div className="flex items-center gap-1.5 font-semibold text-[#0F172A]">
+                            <span>{formatStayDuration(res)}</span>
+                            {res.stayType === 'SHORT_STAY' && (
+                              <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 text-[9.5px] font-bold">
+                                DAY-USE
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10.5px] text-[#64748B] font-mono">
-                            {res.checkInDate} → {res.checkOutDate}
+                            {formatStayWindow(res)}
                           </div>
                         </td>
 
@@ -461,6 +560,17 @@ export default function ReservationsPage() {
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-xs font-bold text-[#334155] mb-1">Home Address</label>
+                  <input
+                    type="text"
+                    value={newBooking.guestHomeAddress}
+                    onChange={(e) => setNewBooking({ ...newBooking, guestHomeAddress: e.target.value })}
+                    placeholder="e.g. No. 45, Main Street, Balangoda"
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
+                  />
+                </div>
+
                 {isSimplifiedGuestMode ? (
                   <AdditionalGuestIdsSection
                     primaryId={newBooking.passportOrId}
@@ -496,27 +606,71 @@ export default function ReservationsPage() {
                   </div>
                 )}
 
-                {/* Stay Dates */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Check-In Date</label>
-                    <input
-                      type="date"
-                      required
-                      value={newBooking.checkInDate}
-                      onChange={(e) => setNewBooking({ ...newBooking, checkInDate: e.target.value })}
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
-                    />
+                {/* Stay Dates & Times */}
+                <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-[#334155]">
+                      <Clock className="w-3.5 h-3.5 text-[#00C48C]" />
+                      <span>Stay Schedule</span>
+                      {isBookingSameDay && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-700 text-[10px] font-bold">
+                          SHORT STAY{bookingShortStayHours > 0 ? ` · ${bookingShortStayHours} hrs` : ''}
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-semibold text-[#64748B] mr-0.5">Quick Day-Use:</span>
+                      {[2, 3, 4, 6].map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => applyBookingShortStayPreset(h)}
+                          className="px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 border border-[#CBD5E1] hover:border-blue-300 text-[10px] font-bold text-[#334155] hover:text-blue-700 transition"
+                        >
+                          {h}h
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1">Check-Out Date</label>
-                    <input
-                      type="date"
-                      required
-                      value={newBooking.checkOutDate}
-                      onChange={(e) => setNewBooking({ ...newBooking, checkOutDate: e.target.value })}
-                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
-                    />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#334155] mb-1">Check-In Date</label>
+                      <input
+                        type="date"
+                        required
+                        value={newBooking.checkInDate}
+                        onChange={(e) => setNewBooking({ ...newBooking, checkInDate: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#334155] mb-1">Check-In Time</label>
+                      <input
+                        type="time"
+                        value={newBooking.checkInTime}
+                        onChange={(e) => setNewBooking({ ...newBooking, checkInTime: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#334155] mb-1">Check-Out Date</label>
+                      <input
+                        type="date"
+                        required
+                        value={newBooking.checkOutDate}
+                        onChange={(e) => setNewBooking({ ...newBooking, checkOutDate: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#334155] mb-1">Check-Out Time</label>
+                      <input
+                        type="time"
+                        value={newBooking.checkOutTime}
+                        onChange={(e) => setNewBooking({ ...newBooking, checkOutTime: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono font-semibold"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -543,7 +697,11 @@ export default function ReservationsPage() {
                       >
                         {roomTypes.map((rt) => (
                           <option key={rt.id} value={rt.id}>
-                            {rt.name} (Rs. {Number(rt.basePricePerNight).toLocaleString('en-LK')}/nt)
+                            {rt.name} (Rs. {Number(rt.basePricePerNight).toLocaleString('en-LK')}/nt
+                            {rt.hourlyRate != null && Number(rt.hourlyRate) > 0
+                              ? ` · Rs. ${Number(rt.hourlyRate).toLocaleString('en-LK')}/hr`
+                              : ''}
+                            )
                           </option>
                         ))}
                       </select>
@@ -628,6 +786,43 @@ export default function ReservationsPage() {
                         value={newBooking.depositPaid}
                         onChange={(e) => setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })}
                         className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Estimated Lodging & Custom Rate Override */}
+                {selectedBookingRoomType && (
+                  <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#065F46]">
+                        {isBookingSameDay
+                          ? `Short Stay (${bookingShortStayHours} hrs · ${formatTime12h(newBooking.checkInTime)} → ${formatTime12h(newBooking.checkOutTime)})`
+                          : `Estimated Lodging (${bookingNights} ${bookingNights === 1 ? 'Night' : 'Nights'})`}
+                      </span>
+                      <span className="font-mono font-extrabold text-[#065F46]">
+                        Rs.{' '}
+                        {(newBooking.customTotalAmount.trim() !== '' &&
+                        !isNaN(Number(newBooking.customTotalAmount))
+                          ? Number(newBooking.customTotalAmount)
+                          : autoBookingTotal
+                        ).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-[#A7F3D0]/70">
+                      <label className="text-[11px] font-bold text-[#065F46]">
+                        Custom Lodging Amount (Optional)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={newBooking.customTotalAmount}
+                        onChange={(e) =>
+                          setNewBooking({ ...newBooking, customTotalAmount: e.target.value })
+                        }
+                        placeholder={`Auto: ${autoBookingTotal.toFixed(2)}`}
+                        className="w-40 px-2.5 py-1.5 bg-white border border-[#A7F3D0] rounded-lg text-xs font-mono font-bold text-[#0F172A] text-right focus:outline-none focus:border-[#00C48C]"
                       />
                     </div>
                   </div>
