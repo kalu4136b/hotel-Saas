@@ -193,7 +193,12 @@ export default function SyncLogsPage() {
 
         {/* Payload Inspector Modal */}
         {payloadModalOpen && selectedLog && (
-          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPayloadModalOpen(false);
+            }}
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          >
             <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-hidden shadow-2xl border border-slate-200 flex flex-col">
               <div className="p-5 border-b border-slate-100 flex items-center justify-between">
                 <div>

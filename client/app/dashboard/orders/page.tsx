@@ -235,7 +235,12 @@ export default function OrdersPage() {
 
       {/* Bill Details Modal */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedOrder(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale">
             <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0] mb-4">
               <div>

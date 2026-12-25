@@ -283,7 +283,12 @@ function ChannelsManagementContent() {
 
         {/* Configuration Modal */}
         {editModalOpen && selectedChannel && (
-          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setEditModalOpen(false);
+            }}
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          >
             <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200">
               {/* Modal Header */}
               <div className="p-6 border-b border-slate-100 flex items-center justify-between">

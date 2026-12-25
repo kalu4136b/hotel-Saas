@@ -1873,7 +1873,12 @@ export default function HrmPayrollPage() {
 
       {/* 1. ONBOARD / EDIT EMPLOYEE MODAL */}
       {employeeModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEmployeeModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+        >
           <div className="w-full max-w-2xl bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2174,7 +2179,12 @@ export default function HrmPayrollPage() {
 
       {/* 2. VIEW EMPLOYEE PROFILE & DOCUMENTS MODAL */}
       {viewingEmployee && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingEmployee(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+        >
           <div className="w-full max-w-2xl bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl max-h-[90vh] overflow-y-auto space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div>
@@ -2323,7 +2333,12 @@ export default function HrmPayrollPage() {
 
       {/* 3. ADD DEPARTMENT MODAL */}
       {deptModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeptModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2393,7 +2408,12 @@ export default function HrmPayrollPage() {
 
       {/* 4. ADD DESIGNATION MODAL */}
       {desigModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDesigModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2469,7 +2489,12 @@ export default function HrmPayrollPage() {
 
       {/* 5. CREATE SHIFT TEMPLATE MODAL */}
       {shiftModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShiftModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2541,7 +2566,12 @@ export default function HrmPayrollPage() {
 
       {/* 6. ASSIGN ROSTER MODAL */}
       {rosterModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRosterModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2623,7 +2653,12 @@ export default function HrmPayrollPage() {
 
       {/* 7. RECORD ATTENDANCE MODAL */}
       {attendanceModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAttendanceModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2709,7 +2744,12 @@ export default function HrmPayrollPage() {
 
       {/* 8. REGULARIZE ATTENDANCE MODAL */}
       {regularizeModalItem && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRegularizeModalItem(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2792,7 +2832,12 @@ export default function HrmPayrollPage() {
 
       {/* 9. SUBMIT LEAVE REQUEST MODAL */}
       {leaveModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLeaveModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -2907,7 +2952,12 @@ export default function HrmPayrollPage() {
 
       {/* 10. REQUEST SALARY ADVANCE MODAL */}
       {advanceModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdvanceModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -3007,7 +3057,12 @@ export default function HrmPayrollPage() {
 
       {/* 11. PAYROLL STATUTORY SETTINGS MODAL */}
       {payrollSettingsModalOpen && payrollSettings && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPayrollSettingsModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-lg bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -3168,7 +3223,12 @@ export default function HrmPayrollPage() {
 
       {/* 12. PRINTABLE PAYSLIP MODAL */}
       {selectedPayslip && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedPayslip(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+        >
           <div id="hoteliaPayslipPrintArea" className="w-full max-w-xl bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl text-xs space-y-4 printable-statement">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div>

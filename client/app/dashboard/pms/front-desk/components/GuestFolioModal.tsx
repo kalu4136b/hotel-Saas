@@ -292,7 +292,12 @@ export default function GuestFolioModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+    >
       <div className="printable-statement bg-white rounded-2xl border border-[#E2E8F0] shadow-xl w-full max-w-3xl p-6 max-h-[92vh] overflow-y-auto print:shadow-none print:border-none print:p-0 print:max-h-none print:overflow-visible">
         {loading || !folio ? (
           <div className="py-16 text-center text-xs text-[#64748B]">
@@ -800,7 +805,12 @@ export default function GuestFolioModal({
 
       {/* Sub-Modal: Post In-Room Charge */}
       {postChargeOpen && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPostChargeOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-sm p-5">
             <h3 className="text-sm font-bold text-[#0F172A] mb-3">Post In-Room Charge</h3>
             <form onSubmit={handlePostCharge} className="space-y-3">
@@ -887,7 +897,12 @@ export default function GuestFolioModal({
 
       {/* Sub-Modal: Settle Payment */}
       {postPaymentOpen && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPostPaymentOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-sm p-5">
             <h3 className="text-sm font-bold text-[#0F172A] mb-3">Settle Folio Payment</h3>
             <form onSubmit={handlePostPayment} className="space-y-3">
@@ -960,7 +975,12 @@ export default function GuestFolioModal({
 
       {/* Sub-Modal: Apply Discount / Allowance */}
       {discountOpen && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDiscountOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-sm p-5">
             <h3 className="text-sm font-bold text-[#0F172A] mb-3">Apply Discount / Allowance</h3>
             <form onSubmit={handleApplyDiscount} className="space-y-3">
@@ -1016,7 +1036,12 @@ export default function GuestFolioModal({
 
       {/* Sub-Modal: Issue Refund */}
       {refundOpen && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRefundOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-sm p-5">
             <h3 className="text-sm font-bold text-[#0F172A] mb-3">Issue Guest Refund</h3>
             <form onSubmit={handlePostRefund} className="space-y-3">
@@ -1086,7 +1111,12 @@ export default function GuestFolioModal({
 
       {/* Sub-Modal: Void Item Reason */}
       {voidTargetItem && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setVoidTargetItem(null);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-sm p-5">
             <h3 className="text-sm font-bold text-[#0F172A] mb-1">Void Folio Charge</h3>
             <p className="text-xs text-[#64748B] mb-3">

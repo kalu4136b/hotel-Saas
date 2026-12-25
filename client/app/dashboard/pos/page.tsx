@@ -960,7 +960,12 @@ function POSTerminalContent() {
 
       {/* ================= PAYMENT MODAL ================= */}
       {paymentModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPaymentModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A]">
@@ -1120,7 +1125,12 @@ function POSTerminalContent() {
 
       {/* ================= PRE-SETTLEMENT GUEST CHECK MODAL ================= */}
       {guestCheckModalOpen && activeOrder && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGuestCheckModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-sm bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale text-center">
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
@@ -1217,7 +1227,15 @@ function POSTerminalContent() {
 
       {/* ================= PRINTABLE RECEIPT MODAL ================= */}
       {receiptModalOpen && settledPayment && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setReceiptModalOpen(false);
+              clearCart();
+            }
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-sm bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale text-center">
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#00C48C]">

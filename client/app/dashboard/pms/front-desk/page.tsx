@@ -1231,7 +1231,12 @@ function FrontDeskContent() {
 
       {/* Modal: Check-In Guest (with Registration Verification) */}
       {checkInModalOpen && selectedResForCheckIn && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCheckInModalOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#F1F5F9] mb-4">
               <div className="flex items-center gap-2">
@@ -1447,7 +1452,12 @@ function FrontDeskContent() {
 
       {/* Modal: Room Move / Upgrade */}
       {moveRoomModalRes && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMoveRoomModalRes(null);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-xl w-full max-w-md p-6">
             <div className="flex items-center justify-between pb-3 border-b border-[#F1F5F9] mb-4">
               <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
@@ -1533,7 +1543,12 @@ function FrontDeskContent() {
 
       {/* Modal: Extend / Shorten Stay Dates */}
       {adjustDatesModalRes && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdjustDatesModalRes(null);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60"
+        >
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-xl w-full max-w-md p-6">
             <div className="flex items-center justify-between pb-3 border-b border-[#F1F5F9] mb-4">
               <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">

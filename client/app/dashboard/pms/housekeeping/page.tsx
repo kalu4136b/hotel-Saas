@@ -924,7 +924,12 @@ export default function HousekeepingStationPage() {
 
       {/* ================= INSPECTION CHECKLIST MODAL ================= */}
       {inspectModalRoom && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectModalRoom(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -999,7 +1004,12 @@ export default function HousekeepingStationPage() {
 
       {/* ================= ROOM NOTES MODAL ================= */}
       {notesModalRoom && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setNotesModalRoom(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-[#0F172A] flex items-center gap-2">
@@ -1052,7 +1062,12 @@ export default function HousekeepingStationPage() {
 
       {/* ================= MAINTENANCE / OUT OF ORDER MODAL ================= */}
       {maintenanceModalRoom && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMaintenanceModalRoom(null);
+          }}
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-xl animate-fade-scale">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">

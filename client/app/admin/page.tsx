@@ -1011,7 +1011,12 @@ export default function SuperAdminPortalPage() {
       {/* MODAL 1: ONBOARD NEW CUSTOMER HOTEL WIZARD                                */}
       {/* ========================================================================= */}
       {onboardModalOpen && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOnboardModalOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto"
+        >
           <div className="bg-white border border-[#E2E8F0] rounded-3xl shadow-xl w-full max-w-3xl max-h-[92vh] overflow-y-auto p-6 space-y-5 animate-in fade-in zoom-in duration-150">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-4 border-b border-[#F1F5F9]">
@@ -1544,7 +1549,12 @@ export default function SuperAdminPortalPage() {
       {/* MODAL 2: MANAGE PROVISIONING & SUBSCRIPTION MODAL                         */}
       {/* ========================================================================= */}
       {manageModalOpen && managingTenant && (
-        <div className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setManageModalOpen(false);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto"
+        >
           <div className="bg-white border border-[#E2E8F0] rounded-3xl shadow-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-6 space-y-5 animate-in fade-in zoom-in duration-150">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-4 border-b border-[#F1F5F9]">

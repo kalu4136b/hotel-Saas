@@ -85,11 +85,17 @@ body {
   animation: floatGlow 12s ease-in-out infinite alternate;
 }
 
-.no-scrollbar::-webkit-scrollbar {
+.no-scrollbar::-webkit-scrollbar,
+.fixed.inset-0::-webkit-scrollbar,
+.fixed.inset-0 .overflow-y-auto::-webkit-scrollbar,
+.fixed.inset-0 .overflow-auto::-webkit-scrollbar {
   display: none;
 }
 
-.no-scrollbar {
+.no-scrollbar,
+.fixed.inset-0,
+.fixed.inset-0 .overflow-y-auto,
+.fixed.inset-0 .overflow-auto {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }

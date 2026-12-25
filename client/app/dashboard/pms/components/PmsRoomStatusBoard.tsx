@@ -364,7 +364,12 @@ export default function PmsRoomStatusBoard({
 
       {/* Contextual Room Detail Drawer */}
       {selectedRoom && (
-        <div className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-xs z-50 flex justify-end">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onSelectRoom(null);
+          }}
+          className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-xs z-50 flex justify-end"
+        >
           <div className="bg-white w-full max-w-md h-full shadow-2xl border-l border-[#E2E8F0] flex flex-col">
             <div className="px-5 py-4 border-b border-[#F1F5F9] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
