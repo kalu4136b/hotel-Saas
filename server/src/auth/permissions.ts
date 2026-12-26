@@ -77,6 +77,12 @@ export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
     category: 'PMS & Lodging',
     description: 'Void posted folio charges, apply discounts/allowances, and issue guest refunds',
   },
+  {
+    id: 'channel_manager',
+    label: 'Channel Manager (OTA)',
+    category: 'PMS & Lodging',
+    description: 'Manage OTA distribution channels (Booking.com, Agoda, Airbnb, Expedia, Tripadvisor, iCal)',
+  },
 
   // Back-office & Management
   {
@@ -219,6 +225,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'pms_reservations',
     'pms_front_desk',
     'pms_folio_adjustments',
+    'channel_manager',
     'inventory',
     'inventory_items',
     'purchase_orders',
@@ -252,6 +259,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'pms_reservations',
     'pms_front_desk',
     'pms_folio_adjustments',
+    'channel_manager',
     'inventory',
     'inventory_items',
     'purchase_orders',

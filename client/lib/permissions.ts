@@ -418,6 +418,7 @@ export function getTenantModules(tenant?: any): string[] {
       'pms_rooms',
       'pms_reservations',
       'pms_front_desk',
+      'channel_manager',
       'inventory',
       'reports',
       'settings',
@@ -425,11 +426,20 @@ export function getTenantModules(tenant?: any): string[] {
     ];
   }
 
-  // Ensure bar, inventory, hrm, and housekeeping are always included in active modules
+  // Ensure bar, inventory, hrm, housekeeping, and channel manager (for PMS tenants) are included
   if (!list.includes('bar')) list.push('bar');
   if (!list.includes('inventory')) list.push('inventory');
   if (!list.includes('hrm')) list.push('hrm');
   if (!list.includes('pms_housekeeping')) list.push('pms_housekeeping');
+  if (
+    !list.includes('channel_manager') &&
+    (list.includes('pms_hub') ||
+      list.includes('pms_reservations') ||
+      list.includes('pms_rooms') ||
+      list.includes('pms_front_desk'))
+  ) {
+    list.push('channel_manager');
+  }
 
   return list;
 }
