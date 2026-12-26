@@ -52,6 +52,23 @@ export interface FolioSummary {
   balanceDue: number;
 }
 
+export interface ReservationRoomRecord {
+  id: string;
+  reservationId: string;
+  roomTypeId: string;
+  roomId?: string | null;
+  status: string;
+  nightlyRate: number;
+  totalAmount: number;
+  adultsCount?: number;
+  childrenCount?: number;
+  checkedInAt?: string | null;
+  checkedOutAt?: string | null;
+  notes?: string | null;
+  roomType?: RoomTypeInfo;
+  room?: FrontDeskRoom | null;
+}
+
 export interface FrontDeskReservation {
   id: string;
   reservationNumber: string;
@@ -77,6 +94,7 @@ export interface FrontDeskReservation {
   guest?: FrontDeskGuest;
   roomType?: RoomTypeInfo;
   room?: FrontDeskRoom;
+  reservationRooms?: ReservationRoomRecord[];
   folio?: FolioSummary | null;
 }
 
@@ -382,6 +400,29 @@ export function formatStayDuration(res?: {
   }
   const n = Number(res.nightsCount || 1);
   return `${n} ${n === 1 ? 'Night' : 'Nights'}`;
+}
+
+export function getReservationRoomNumbers(res?: {
+  room?: { roomNumber?: string } | null;
+  reservationRooms?: Array<{ room?: { roomNumber?: string } | null; status?: string }>;
+} | null): string[] {
+  if (!res) return [];
+  if (Array.isArray(res.reservationRooms) && res.reservationRooms.length > 0) {
+    const nums = res.reservationRooms
+      .map((rr) => rr.room?.roomNumber)
+      .filter((n): n is string => Boolean(n));
+    if (nums.length > 0) return nums;
+  }
+  return res.room?.roomNumber ? [res.room.roomNumber] : [];
+}
+
+export function getReservationRoomsCount(res?: {
+  reservationRooms?: unknown[];
+} | null): number {
+  if (!res) return 1;
+  return Array.isArray(res.reservationRooms) && res.reservationRooms.length > 0
+    ? res.reservationRooms.length
+    : 1;
 }
 
 function escapeCsvCell(value: unknown): string {

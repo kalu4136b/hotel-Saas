@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { pmsApi } from '@/lib/api';
 import { useTenantModule } from '@/lib/useTenantModule';
-import { UserPlus, X, Key, Clock } from 'lucide-react';
+import { UserPlus, X, Key, Clock, Plus, Trash2, BedDouble } from 'lucide-react';
 import {
   FrontDeskRoom,
   formatMoney,
@@ -43,6 +43,9 @@ export default function WalkInCheckInModal({
   const [additionalGuestIds, setAdditionalGuestIds] = useState<
     AdditionalGuestIdEntry[]
   >([]);
+  const [selectedRoomSlots, setSelectedRoomSlots] = useState<
+    Array<{ roomId: string; customTotalAmount: string }>
+  >([{ roomId: '', customTotalAmount: '' }]);
   const [form, setForm] = useState({
     guestName: '',
     guestPhone: '',
@@ -50,12 +53,10 @@ export default function WalkInCheckInModal({
     guestHomeAddress: '',
     passportOrId: '',
     nationality: 'Sri Lankan',
-    roomId: '',
     checkInDate: defaultIn,
     checkOutDate: defaultOut,
     checkInTime: '14:00',
     checkOutTime: '11:00',
-    customTotalAmount: '',
     adultsCount: 2,
     childrenCount: 0,
     depositPaid: 0,
@@ -78,7 +79,7 @@ export default function WalkInCheckInModal({
       r.status === 'AVAILABLE' &&
       (r.cleanlinessStatus === 'CLEAN' || r.cleanlinessStatus === 'INSPECTED'),
   );
-  const selectedRoom = readyRooms.find((r) => r.id === form.roomId);
+
   const isSameDay =
     Boolean(form.checkInDate) &&
     Boolean(form.checkOutDate) &&
@@ -103,13 +104,12 @@ export default function WalkInCheckInModal({
         )
       : 0;
 
-  const autoSubtotal = (() => {
-    if (!selectedRoom) return 0;
-    const nightly = Number(selectedRoom.roomType?.basePricePerNight || 0);
+  const computeRoomAutoAmount = (room?: FrontDeskRoom) => {
+    if (!room) return 0;
+    const nightly = Number(room.roomType?.basePricePerNight || 0);
     const hourly =
-      selectedRoom.roomType?.hourlyRate != null &&
-      Number(selectedRoom.roomType.hourlyRate) > 0
-        ? Number(selectedRoom.roomType.hourlyRate)
+      room.roomType?.hourlyRate != null && Number(room.roomType.hourlyRate) > 0
+        ? Number(room.roomType.hourlyRate)
         : null;
     if (isSameDay) {
       if (hourly !== null && shortStayHours > 0) {
@@ -118,12 +118,42 @@ export default function WalkInCheckInModal({
       return nightly;
     }
     return Number((Math.max(1, nights) * nightly).toFixed(2));
-  })();
+  };
 
-  const estSubtotal =
-    form.customTotalAmount.trim() !== '' && !isNaN(Number(form.customTotalAmount))
-      ? Number(form.customTotalAmount)
-      : autoSubtotal;
+  const resolvedSlots = selectedRoomSlots.map((slot) => {
+    const room = readyRooms.find((r) => r.id === slot.roomId);
+    const autoAmt = computeRoomAutoAmount(room);
+    const effectiveAmt =
+      slot.customTotalAmount.trim() !== '' && !isNaN(Number(slot.customTotalAmount))
+        ? Number(slot.customTotalAmount)
+        : autoAmt;
+    return { ...slot, room, autoAmt, effectiveAmt };
+  });
+
+  const hasAnySelectedRoom = resolvedSlots.some((s) => Boolean(s.room));
+  const estSubtotal = Number(
+    resolvedSlots.reduce((sum, s) => sum + s.effectiveAmt, 0).toFixed(2),
+  );
+
+  const handleAddRoomSlot = () => {
+    if (selectedRoomSlots.length >= readyRooms.length) return;
+    setSelectedRoomSlots((prev) => [...prev, { roomId: '', customTotalAmount: '' }]);
+  };
+
+  const handleRemoveRoomSlot = (index: number) => {
+    if (selectedRoomSlots.length <= 1) return;
+    setSelectedRoomSlots((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleUpdateRoomSlot = (
+    index: number,
+    field: 'roomId' | 'customTotalAmount',
+    value: string,
+  ) => {
+    setSelectedRoomSlots((prev) =>
+      prev.map((slot, i) => (i === index ? { ...slot, [field]: value } : slot)),
+    );
+  };
 
   const applyShortStayPreset = (hours: number) => {
     const baseTime = form.checkInTime || '08:00';
@@ -143,8 +173,14 @@ export default function WalkInCheckInModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!form.roomId) {
-      setError('Please select a clean available room.');
+    const validRoomSlots = selectedRoomSlots.filter((s) => Boolean(s.roomId));
+    if (validRoomSlots.length === 0 || validRoomSlots.length !== selectedRoomSlots.length) {
+      setError('Please select a clean available room for every room slot.');
+      return;
+    }
+    const uniqueIds = new Set(validRoomSlots.map((s) => s.roomId));
+    if (uniqueIds.size !== validRoomSlots.length) {
+      setError('The same room cannot be selected more than once.');
       return;
     }
     if (form.checkOutDate < form.checkInDate) {
@@ -188,8 +224,11 @@ export default function WalkInCheckInModal({
         }))
         .filter((item) => item.idNumber.length > 0);
 
-      const customRateVal =
-        form.customTotalAmount.trim() !== '' ? Number(form.customTotalAmount) : undefined;
+      const roomsPayload = validRoomSlots.map((s) => ({
+        roomId: s.roomId,
+        customTotalAmount:
+          s.customTotalAmount.trim() !== '' ? Number(s.customTotalAmount) : undefined,
+      }));
 
       const res = await pmsApi.walkInCheckIn({
         guestName: form.guestName,
@@ -198,12 +237,12 @@ export default function WalkInCheckInModal({
         guestHomeAddress: form.guestHomeAddress.trim() || undefined,
         passportOrId: form.passportOrId,
         nationality: isSimplifiedGuestMode ? undefined : form.nationality,
-        roomId: form.roomId,
+        roomId: roomsPayload[0].roomId,
+        rooms: roomsPayload,
         checkInDate: form.checkInDate,
         checkOutDate: form.checkOutDate,
         checkInTime: form.checkInTime || undefined,
         checkOutTime: form.checkOutTime || undefined,
-        customTotalAmount: customRateVal,
         adultsCount: totalGuests,
         childrenCount: isSimplifiedGuestMode ? 0 : Number(form.childrenCount) || 0,
         totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
@@ -335,31 +374,109 @@ export default function WalkInCheckInModal({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-bold text-[#334155] mb-1">
-              Assign Clean Available Room *
-            </label>
-            <select
-              required
-              value={form.roomId}
-              onChange={(e) => setForm({ ...form, roomId: e.target.value })}
-              className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold focus:outline-none focus:border-[#00C48C]"
-            >
-              <option value="">
-                {readyRooms.length === 0
-                  ? '-- No Clean Available Rooms --'
-                  : '-- Select Room --'}
-              </option>
-              {readyRooms.map((r) => (
-                <option key={r.id} value={r.id}>
-                  #{r.roomNumber} · {r.roomType?.name} · Floor {r.floor} ({formatMoney(r.roomType?.basePricePerNight, currency)}/nt
-                  {r.roomType?.hourlyRate != null && Number(r.roomType.hourlyRate) > 0
-                    ? ` · ${formatMoney(r.roomType.hourlyRate, currency)}/hr`
-                    : ''}
-                  ) [{r.cleanlinessStatus}]
-                </option>
-              ))}
-            </select>
+          <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-[#334155]">
+                <BedDouble className="w-3.5 h-3.5 text-[#00C48C]" />
+                <span>
+                  Assign Clean Available {selectedRoomSlots.length > 1 ? `Rooms (${selectedRoomSlots.length})` : 'Room'} *
+                </span>
+                {selectedRoomSlots.length > 1 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-purple-100 text-purple-700 text-[10px] font-bold">
+                    FAMILY / GROUP
+                  </span>
+                )}
+              </label>
+              {readyRooms.length > selectedRoomSlots.length && (
+                <button
+                  type="button"
+                  onClick={handleAddRoomSlot}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#065F46] text-[10.5px] font-bold transition"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Another Room</span>
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              {resolvedSlots.map((slot, idx) => {
+                const pickedElsewhere = new Set(
+                  selectedRoomSlots
+                    .filter((_, otherIdx) => otherIdx !== idx)
+                    .map((s) => s.roomId)
+                    .filter(Boolean),
+                );
+                return (
+                  <div
+                    key={idx}
+                    className="p-2.5 rounded-xl bg-white border border-[#E2E8F0] space-y-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      {selectedRoomSlots.length > 1 && (
+                        <span className="text-[10.5px] font-bold text-[#64748B] shrink-0 w-12">
+                          Room {idx + 1}
+                        </span>
+                      )}
+                      <select
+                        required
+                        value={slot.roomId}
+                        onChange={(e) => handleUpdateRoomSlot(idx, 'roomId', e.target.value)}
+                        className="flex-1 min-w-0 px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold focus:outline-none focus:border-[#00C48C]"
+                      >
+                        <option value="">
+                          {readyRooms.length === 0
+                            ? '-- No Clean Available Rooms --'
+                            : '-- Select Room --'}
+                        </option>
+                        {readyRooms
+                          .filter((r) => !pickedElsewhere.has(r.id))
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              #{r.roomNumber} · {r.roomType?.name} · Fl {r.floor} (
+                              {formatMoney(r.roomType?.basePricePerNight, currency)}/nt
+                              {r.roomType?.hourlyRate != null && Number(r.roomType.hourlyRate) > 0
+                                ? ` · ${formatMoney(r.roomType.hourlyRate, currency)}/hr`
+                                : ''}
+                              ) [{r.cleanlinessStatus}]
+                            </option>
+                          ))}
+                      </select>
+                      {selectedRoomSlots.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveRoomSlot(idx)}
+                          title="Remove room"
+                          className="p-2 rounded-xl border border-[#E2E8F0] text-[#94A3B8] hover:text-rose-600 hover:border-rose-200 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {slot.room && (
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[#64748B] font-medium">
+                          {selectedRoomSlots.length > 1
+                            ? `Room #${slot.room.roomNumber} rate override:`
+                            : 'Custom lodging amount (optional):'}
+                        </span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={slot.customTotalAmount}
+                          onChange={(e) =>
+                            handleUpdateRoomSlot(idx, 'customTotalAmount', e.target.value)
+                          }
+                          placeholder={`Auto: ${slot.autoAmt.toFixed(2)}`}
+                          className="w-36 px-2.5 py-1 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold text-[#0F172A] text-right focus:bg-white focus:outline-none focus:border-[#00C48C]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
@@ -493,32 +610,19 @@ export default function WalkInCheckInModal({
             </div>
           )}
 
-          {selectedRoom && (
-            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[#065F46]">
-                  {isSameDay
-                    ? `Short Stay Lodging (${shortStayHours} ${shortStayHours === 1 ? 'hr' : 'hrs'} · ${formatTime12h(form.checkInTime)} → ${formatTime12h(form.checkOutTime)})`
-                    : `Estimated Lodging (${nights} ${nights === 1 ? 'Night' : 'Nights'} before tax/svc)`}
-                </span>
-                <span className="font-mono font-extrabold text-[#065F46]">
-                  {formatMoney(estSubtotal, currency)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-[#A7F3D0]/70">
-                <label className="text-[11px] font-bold text-[#065F46]">
-                  Custom Lodging Amount (Optional override)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.customTotalAmount}
-                  onChange={(e) => setForm({ ...form, customTotalAmount: e.target.value })}
-                  placeholder={`Auto: ${autoSubtotal.toFixed(2)}`}
-                  className="w-40 px-2.5 py-1.5 bg-white border border-[#A7F3D0] rounded-lg text-xs font-mono font-bold text-[#0F172A] text-right focus:outline-none focus:border-[#00C48C]"
-                />
-              </div>
+          {hasAnySelectedRoom && (
+            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#065F46]">
+                {selectedRoomSlots.length > 1
+                  ? `Combined Lodging (${selectedRoomSlots.length} Rooms · `
+                  : 'Estimated Lodging ('}
+                {isSameDay
+                  ? `Short Stay ${shortStayHours} ${shortStayHours === 1 ? 'hr' : 'hrs'} · ${formatTime12h(form.checkInTime)} → ${formatTime12h(form.checkOutTime)})`
+                  : `${nights} ${nights === 1 ? 'Night' : 'Nights'} before tax/svc)`}
+              </span>
+              <span className="font-mono font-extrabold text-[#065F46]">
+                {formatMoney(estSubtotal, currency)}
+              </span>
             </div>
           )}
 

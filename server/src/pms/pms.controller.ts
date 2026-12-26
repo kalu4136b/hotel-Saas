@@ -203,8 +203,16 @@ export class PmsController {
       homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
-      roomTypeId: string;
+      roomTypeId?: string;
       roomId?: string;
+      rooms?: Array<{
+        roomTypeId: string;
+        roomId?: string;
+        customTotalAmount?: number | string | null;
+        adultsCount?: number;
+        childrenCount?: number;
+        notes?: string;
+      }>;
       checkInDate: string;
       checkOutDate: string;
       checkInTime?: string;
@@ -263,7 +271,14 @@ export class PmsController {
       homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
-      roomId: string;
+      roomId?: string;
+      rooms?: Array<{
+        roomId: string;
+        customTotalAmount?: number | string | null;
+        adultsCount?: number;
+        childrenCount?: number;
+        notes?: string;
+      }>;
       checkInDate?: string;
       checkOutDate: string;
       checkInTime?: string;
@@ -292,7 +307,9 @@ export class PmsController {
     @Param('id') reservationId: string,
     @Body()
     dto: {
-      roomId: string;
+      roomId?: string;
+      reservationRoomId?: string;
+      roomAssignments?: Array<{ reservationRoomId: string; roomId: string }>;
       passportOrId?: string;
       nationality?: string;
       phone?: string;
@@ -316,6 +333,8 @@ export class PmsController {
         homeAddress: dto.homeAddress,
         specialRequests: dto.specialRequests,
         additionalGuestIds: dto.additionalGuestIds,
+        reservationRoomId: dto.reservationRoomId,
+        roomAssignments: dto.roomAssignments,
       },
     );
   }
@@ -335,11 +354,33 @@ export class PmsController {
   }
 
   @RequirePermissions('pms_front_desk')
+  @Post('reservations/:id/rooms/:reservationRoomId/check-out')
+  checkOutRoom(
+    @Request() req: any,
+    @Param('id') reservationId: string,
+    @Param('reservationRoomId') reservationRoomId: string,
+  ) {
+    return this.pmsService.checkOutRoom(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      reservationRoomId,
+      this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_front_desk')
   @Post('reservations/:id/move-room')
   moveRoom(
     @Request() req: any,
     @Param('id') reservationId: string,
-    @Body() dto: { targetRoomId: string; reason?: string; adjustRate?: boolean },
+    @Body()
+    dto: {
+      targetRoomId: string;
+      reservationRoomId?: string;
+      reason?: string;
+      adjustRate?: boolean;
+    },
   ) {
     return this.pmsService.moveRoom(
       req.user.tenantId,

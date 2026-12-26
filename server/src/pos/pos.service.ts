@@ -19,6 +19,7 @@ import { Payment, PaymentMethod, PaymentStatus } from '../entities/payment.entit
 import { Property } from '../entities/property.entity';
 import { AuditLog } from '../entities/audit-log.entity';
 import { Reservation, ReservationStatus } from '../entities/reservation.entity';
+import { ReservationRoom } from '../entities/reservation-room.entity';
 import { GuestFolio, FolioStatus } from '../entities/guest-folio.entity';
 import { FolioItem, FolioChargeType } from '../entities/folio-item.entity';
 import { EventsGateway } from '../events/events.gateway';
@@ -881,15 +882,33 @@ export class PosService {
           );
         }
 
-        const reservation = await queryRunner.manager.findOne(Reservation, {
+        let reservation: Reservation | null = null;
+        let chargedRoomNumber: string | undefined = undefined;
+
+        const resRoom = await queryRunner.manager.findOne(ReservationRoom, {
           where: {
             tenantId,
             propertyId,
             roomId: dto.roomId,
             status: ReservationStatus.CHECKED_IN,
           },
-          relations: { guest: true, room: true },
+          relations: { reservation: { guest: true, room: true }, room: true },
         });
+        if (resRoom?.reservation) {
+          reservation = resRoom.reservation;
+          chargedRoomNumber = resRoom.room?.roomNumber;
+        } else {
+          reservation = await queryRunner.manager.findOne(Reservation, {
+            where: {
+              tenantId,
+              propertyId,
+              roomId: dto.roomId,
+              status: ReservationStatus.CHECKED_IN,
+            },
+            relations: { guest: true, room: true },
+          });
+          chargedRoomNumber = reservation?.room?.roomNumber;
+        }
 
         if (!reservation) {
           throw new BadRequestException(
@@ -903,15 +922,16 @@ export class PosService {
 
         if (!folio) {
           throw new BadRequestException(
-            `No active folio exists for Room ${reservation.room?.roomNumber || dto.roomId}.`,
+            `No active folio exists for Room ${chargedRoomNumber || dto.roomId}.`,
           );
         }
 
         // Post charge to folio items
+        const roomTag = chargedRoomNumber ? `Room #${chargedRoomNumber} · ` : '';
         const folioItem = queryRunner.manager.create(FolioItem, {
           folioId: folio.id,
           chargeType: FolioChargeType.RESTAURANT_POS,
-          description: `Restaurant Order #${order.orderNumber} (${
+          description: `${roomTag}Restaurant Order #${order.orderNumber} (${
             order.tableNumber ? 'Table ' + order.tableNumber : 'Takeaway'
           })`,
           amount: totalDue,

@@ -7,6 +7,7 @@ import {
   Room,
   Guest,
   Reservation,
+  ReservationRoom,
   GuestFolio,
   FolioItem,
   FolioPayment,

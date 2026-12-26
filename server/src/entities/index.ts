@@ -17,6 +17,7 @@ export * from './room-type.entity';
 export * from './room.entity';
 export * from './guest.entity';
 export * from './reservation.entity';
+export * from './reservation-room.entity';
 export * from './guest-folio.entity';
 export * from './folio-item.entity';
 export * from './folio-payment.entity';

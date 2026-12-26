@@ -757,8 +757,16 @@ export const pmsApi = {
     guestHomeAddress?: string;
     passportOrId?: string;
     nationality?: string;
-    roomTypeId: string;
+    roomTypeId?: string;
     roomId?: string;
+    rooms?: Array<{
+      roomTypeId: string;
+      roomId?: string;
+      customTotalAmount?: number | null;
+      adultsCount?: number;
+      childrenCount?: number;
+      notes?: string;
+    }>;
     checkInDate: string;
     checkOutDate: string;
     checkInTime?: string;
@@ -794,7 +802,14 @@ export const pmsApi = {
     guestHomeAddress?: string;
     passportOrId?: string;
     nationality?: string;
-    roomId: string;
+    roomId?: string;
+    rooms?: Array<{
+      roomId: string;
+      customTotalAmount?: number | null;
+      adultsCount?: number;
+      childrenCount?: number;
+      notes?: string;
+    }>;
     checkInDate?: string;
     checkOutDate: string;
     checkInTime?: string;
@@ -824,6 +839,8 @@ export const pmsApi = {
       homeAddress?: string;
       specialRequests?: string;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
+      reservationRoomId?: string;
+      roomAssignments?: Array<{ reservationRoomId: string; roomId: string }>;
     },
   ) {
     return apiRequest(`/api/pms/reservations/${reservationId}/check-in`, {
@@ -838,9 +855,23 @@ export const pmsApi = {
     });
   },
 
+  async checkOutRoom(reservationId: string, reservationRoomId: string) {
+    return apiRequest(
+      `/api/pms/reservations/${reservationId}/rooms/${reservationRoomId}/check-out`,
+      {
+        method: 'POST',
+      },
+    );
+  },
+
   async moveRoom(
     reservationId: string,
-    data: { targetRoomId: string; reason?: string; adjustRate?: boolean },
+    data: {
+      targetRoomId: string;
+      reservationRoomId?: string;
+      reason?: string;
+      adjustRate?: boolean;
+    },
   ) {
     return apiRequest(`/api/pms/reservations/${reservationId}/move-room`, {
       method: 'POST',

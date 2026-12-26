@@ -19,15 +19,19 @@ import {
   ChevronUp,
   CheckCircle2,
   AlertCircle,
+  BedDouble,
+  Key,
 } from 'lucide-react';
 import {
   FolioItemRecord,
   FrontDeskReservation,
   GuestFolioDetail,
+  ReservationRoomRecord,
   formatMoney,
   formatDateTime,
   formatStayDuration,
   formatStayWindow,
+  getReservationRoomNumbers,
   getErrorMessage,
 } from './frontDeskUtils';
 
@@ -40,7 +44,8 @@ interface GuestFolioModalProps {
   onClose: () => void;
   onRefreshFolio: (reservationId: string) => Promise<void>;
   onReloadOverview: () => Promise<void>;
-  onOpenMoveRoom: (reservation: FrontDeskReservation) => void;
+  onOpenMoveRoom: (reservation: FrontDeskReservation, reservationRoomId?: string) => void;
+  onOpenCheckIn?: (reservation: FrontDeskReservation) => void;
   onOpenAdjustDates: (reservation: FrontDeskReservation) => void;
   onFeedback: (type: 'success' | 'error', text: string) => void;
 }
@@ -55,6 +60,7 @@ export default function GuestFolioModal({
   onRefreshFolio,
   onReloadOverview,
   onOpenMoveRoom,
+  onOpenCheckIn,
   onOpenAdjustDates,
   onFeedback,
 }: GuestFolioModalProps) {
@@ -103,6 +109,10 @@ export default function GuestFolioModal({
 
   const items = folio?.items || [];
   const payments = folio?.payments || [];
+  const resRooms: ReservationRoomRecord[] = folio?.reservation?.reservationRooms || [];
+  const isMultiRoom = resRooms.length > 1;
+  const allRoomNums = getReservationRoomNumbers(folio?.reservation);
+  const activeCheckedInRoomsCount = resRooms.filter((rr) => rr.status === 'CHECKED_IN').length;
 
   const activeItems = items.filter(
     (i) =>
@@ -261,6 +271,48 @@ export default function GuestFolioModal({
     }
   };
 
+  const handleCheckOutSingleRoom = async (rr: ReservationRoomRecord) => {
+    if (!folio) return;
+    const otherActive = resRooms.filter(
+      (s) => s.id !== rr.id && (s.status === 'CHECKED_IN' || s.status === 'CONFIRMED'),
+    );
+    const isLastRoom = otherActive.length === 0;
+
+    if (isLastRoom && absBalance > 0.05) {
+      onFeedback(
+        'error',
+        balance > 0
+          ? `Outstanding balance of ${formatMoney(balance, currency)}. Settle folio before checking out the last room.`
+          : `Unrefunded credit balance of ${formatMoney(Math.abs(balance), currency)}. Issue refund first.`,
+      );
+      return;
+    }
+
+    const msg = isLastRoom
+      ? `Check out Room #${rr.room?.roomNumber || ''} (final room in booking)? Room will be marked DIRTY for Housekeeping and the reservation will close.`
+      : `Check out Room #${rr.room?.roomNumber || ''} now? The room will be marked DIRTY for Housekeeping while the remaining ${otherActive.length} room(s) stay open on this combined folio.`;
+    if (!confirm(msg)) return;
+
+    setSubmitting(true);
+    try {
+      const result = await pmsApi.checkOutRoom(folio.reservationId, rr.id);
+      if (result?.isLastRoom) {
+        onClose();
+      } else {
+        await onRefreshFolio(folio.reservationId);
+      }
+      await onReloadOverview();
+      onFeedback(
+        'success',
+        `Room #${rr.room?.roomNumber || ''} checked out and flagged DIRTY for Housekeeping.`,
+      );
+    } catch (err: unknown) {
+      onFeedback('error', getErrorMessage(err, 'Room check-out failed'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleCheckOut = async () => {
     if (!folio) return;
     if (absBalance > 0.05) {
@@ -347,11 +399,21 @@ export default function GuestFolioModal({
                     </strong>
                   </span>
                   <span>
-                    Room:{' '}
+                    {allRoomNums.length > 1 ? 'Rooms:' : 'Room:'}{' '}
                     <strong className="text-[#0F172A]">
-                      #{folio.room?.roomNumber || '—'}
+                      {allRoomNums.length > 0
+                        ? allRoomNums.map((n) => `#${n}`).join(', ')
+                        : folio.room?.roomNumber
+                        ? `#${folio.room.roomNumber}`
+                        : '—'}
                     </strong>{' '}
-                    ({folio.reservation?.roomType?.name || 'Standard'})
+                    {isMultiRoom ? (
+                      <span className="ml-1 px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 text-[10px] font-bold">
+                        {resRooms.length} ROOMS · COMBINED FOLIO
+                      </span>
+                    ) : (
+                      <>({folio.reservation?.roomType?.name || 'Standard'})</>
+                    )}
                   </span>
                   <span>
                     Stay:{' '}
@@ -410,6 +472,90 @@ export default function GuestFolioModal({
                 </div>
               </div>
             </div>
+
+            {/* Multi-Room Group Control Panel */}
+            {isMultiRoom && (
+              <div className="p-3 rounded-xl bg-purple-50/60 border border-purple-200 space-y-2 print:hidden">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-purple-900">
+                    <BedDouble className="w-3.5 h-3.5 text-purple-600" />
+                    <span>
+                      Rooms in This Family / Group Booking ({activeCheckedInRoomsCount}/{resRooms.length} Checked In)
+                    </span>
+                  </div>
+                  <span className="text-[10.5px] text-purple-700 font-medium">
+                    Shared Master Folio
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {resRooms.map((rr, idx) => {
+                    const rrCheckedIn = rr.status === 'CHECKED_IN';
+                    const rrConfirmed = rr.status === 'CONFIRMED';
+                    return (
+                      <div
+                        key={rr.id}
+                        className="p-2.5 rounded-xl bg-white border border-purple-200/80 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-bold text-[#0F172A]">
+                            <span className="font-mono">
+                              {rr.room?.roomNumber ? `#${rr.room.roomNumber}` : `Room ${idx + 1} (Unassigned)`}
+                            </span>
+                            <span
+                              className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded-md ${
+                                rrCheckedIn
+                                  ? 'bg-[#ECFDF5] text-[#065F46]'
+                                  : rrConfirmed
+                                  ? 'bg-blue-50 text-blue-700'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {rr.status}
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] text-[#64748B] truncate">
+                            {rr.roomType?.name || 'Standard'} · {formatMoney(rr.totalAmount, currency)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {rrConfirmed && onOpenCheckIn && folio.reservation && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCheckIn(folio.reservation!)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#00C48C] hover:bg-[#00B07D] text-white text-[10px] font-bold"
+                            >
+                              <Key className="w-3 h-3" />
+                              <span>Check-In</span>
+                            </button>
+                          )}
+                          {rrCheckedIn && folio.reservation && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onOpenMoveRoom(folio.reservation!, rr.id)}
+                                title="Move this room"
+                                className="p-1.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#475569] hover:text-blue-600"
+                              >
+                                <ArrowLeftRight className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={submitting}
+                                onClick={() => void handleCheckOutSingleRoom(rr)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold disabled:opacity-50"
+                              >
+                                <LogOut className="w-3 h-3" />
+                                <span>Check-Out</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Stay Actions Bar */}
             {isCheckedIn && (
@@ -800,7 +946,9 @@ export default function GuestFolioModal({
                     className="flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition shadow-xs disabled:opacity-40"
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span>Complete Check-Out</span>
+                    <span>
+                      {isMultiRoom ? 'Complete Check-Out (All Rooms)' : 'Complete Check-Out'}
+                    </span>
                   </button>
                 )}
               </div>

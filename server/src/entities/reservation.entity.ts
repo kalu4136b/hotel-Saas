@@ -5,6 +5,7 @@ import {
   CreateDateColumn,
   UpdateDateColumn,
   ManyToOne,
+  OneToMany,
   JoinColumn,
   Index,
 } from 'typeorm';
@@ -13,6 +14,7 @@ import { Property } from './property.entity';
 import { Guest } from './guest.entity';
 import { RoomType } from './room-type.entity';
 import { Room } from './room.entity';
+import { ReservationRoom } from './reservation-room.entity';
 
 export enum ReservationStatus {
   CONFIRMED = 'CONFIRMED',
@@ -152,6 +154,9 @@ export class Reservation {
 
   @Column({ name: 'additional_guest_ids', type: 'json', nullable: true })
   additionalGuestIds?: { idNumber: string; guestName?: string }[] | null;
+
+  @OneToMany(() => ReservationRoom, (rr) => rr.reservation)
+  reservationRooms: ReservationRoom[];
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

@@ -11,10 +11,14 @@ import {
   formatStayDuration,
   formatStayWindow,
   formatTime12h,
+  getReservationRoomNumbers,
+  getReservationRoomsCount,
 } from '../front-desk/components/frontDeskUtils';
 import {
   CalendarCheck,
   Plus,
+  Trash2,
+  BedDouble,
   Search,
   Filter,
   RefreshCw,
@@ -45,6 +49,9 @@ export default function ReservationsPage() {
   const [additionalGuestIds, setAdditionalGuestIds] = useState<
     AdditionalGuestIdEntry[]
   >([]);
+  const [bookingRoomSlots, setBookingRoomSlots] = useState<
+    Array<{ roomTypeId: string; roomId: string; customTotalAmount: string }>
+  >([{ roomTypeId: '', roomId: '', customTotalAmount: '' }]);
   const [newBooking, setNewBooking] = useState({
     guestName: '',
     guestEmail: '',
@@ -52,13 +59,10 @@ export default function ReservationsPage() {
     guestHomeAddress: '',
     passportOrId: '',
     nationality: 'United States',
-    roomTypeId: '',
-    roomId: '',
     checkInDate: new Date().toISOString().split('T')[0],
     checkOutDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     checkInTime: '14:00',
     checkOutTime: '11:00',
-    customTotalAmount: '',
     adultsCount: 2,
     childrenCount: 0,
     depositPaid: 0,
@@ -94,8 +98,10 @@ export default function ReservationsPage() {
       setReservations(resData);
       setRoomTypes(typesData);
       setAvailableRooms(roomsData);
-      if (typesData.length > 0 && !newBooking.roomTypeId) {
-        setNewBooking((prev) => ({ ...prev, roomTypeId: typesData[0].id }));
+      if (typesData.length > 0) {
+        setBookingRoomSlots((prev) =>
+          prev.map((slot) => (slot.roomTypeId ? slot : { ...slot, roomTypeId: typesData[0].id })),
+        );
       }
     } catch (err: any) {
       alert('Failed to load reservations: ' + err.message);
@@ -117,7 +123,6 @@ export default function ReservationsPage() {
     return Number(((e - s) / (1000 * 60 * 60)).toFixed(2));
   })();
 
-  const selectedBookingRoomType = roomTypes.find((rt) => rt.id === newBooking.roomTypeId);
   const bookingNights =
     !isBookingSameDay && newBooking.checkInDate && newBooking.checkOutDate
       ? Math.max(
@@ -130,14 +135,12 @@ export default function ReservationsPage() {
         )
       : 0;
 
-  const autoBookingTotal = (() => {
-    if (!selectedBookingRoomType) return 0;
-    const nightly = Number(selectedBookingRoomType.basePricePerNight || 0);
+  const computeSlotAutoAmount = (roomTypeId: string) => {
+    const rt = roomTypes.find((t) => t.id === roomTypeId);
+    if (!rt) return 0;
+    const nightly = Number(rt.basePricePerNight || 0);
     const hourly =
-      selectedBookingRoomType.hourlyRate != null &&
-      Number(selectedBookingRoomType.hourlyRate) > 0
-        ? Number(selectedBookingRoomType.hourlyRate)
-        : null;
+      rt.hourlyRate != null && Number(rt.hourlyRate) > 0 ? Number(rt.hourlyRate) : null;
     if (isBookingSameDay) {
       if (hourly !== null && bookingShortStayHours > 0) {
         return Number((bookingShortStayHours * hourly).toFixed(2));
@@ -145,7 +148,48 @@ export default function ReservationsPage() {
       return nightly;
     }
     return Number((Math.max(1, bookingNights) * nightly).toFixed(2));
-  })();
+  };
+
+  const resolvedBookingSlots = bookingRoomSlots.map((slot) => {
+    const autoAmt = computeSlotAutoAmount(slot.roomTypeId);
+    const effectiveAmt =
+      slot.customTotalAmount.trim() !== '' && !isNaN(Number(slot.customTotalAmount))
+        ? Number(slot.customTotalAmount)
+        : autoAmt;
+    return { ...slot, autoAmt, effectiveAmt };
+  });
+
+  const combinedBookingTotal = Number(
+    resolvedBookingSlots.reduce((sum, s) => sum + s.effectiveAmt, 0).toFixed(2),
+  );
+
+  const handleAddBookingRoomSlot = () => {
+    setBookingRoomSlots((prev) => [
+      ...prev,
+      { roomTypeId: roomTypes[0]?.id || '', roomId: '', customTotalAmount: '' },
+    ]);
+  };
+
+  const handleRemoveBookingRoomSlot = (index: number) => {
+    if (bookingRoomSlots.length <= 1) return;
+    setBookingRoomSlots((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleUpdateBookingRoomSlot = (
+    index: number,
+    field: 'roomTypeId' | 'roomId' | 'customTotalAmount',
+    value: string,
+  ) => {
+    setBookingRoomSlots((prev) =>
+      prev.map((slot, i) => {
+        if (i !== index) return slot;
+        if (field === 'roomTypeId') {
+          return { ...slot, roomTypeId: value, roomId: '' };
+        }
+        return { ...slot, [field]: value };
+      }),
+    );
+  };
 
   const applyBookingShortStayPreset = (hours: number) => {
     const baseTime = newBooking.checkInTime || '08:00';
@@ -172,6 +216,15 @@ export default function ReservationsPage() {
       alert('For same-day short stays, check-out time must be after check-in time.');
       return;
     }
+    if (bookingRoomSlots.some((s) => !s.roomTypeId)) {
+      alert('Please select a room type for every room.');
+      return;
+    }
+    const pickedRoomIds = bookingRoomSlots.map((s) => s.roomId).filter(Boolean);
+    if (new Set(pickedRoomIds).size !== pickedRoomIds.length) {
+      alert('The same physical room cannot be pre-assigned twice.');
+      return;
+    }
     if (isSimplifiedGuestMode && !newBooking.passportOrId.trim()) {
       alert('Primary guest NIC or Passport number is required.');
       return;
@@ -185,10 +238,13 @@ export default function ReservationsPage() {
           guestName: item.guestName?.trim() || undefined,
         }))
         .filter((item) => item.idNumber.length > 0);
-      const customRateVal =
-        newBooking.customTotalAmount.trim() !== ''
-          ? Number(newBooking.customTotalAmount)
-          : undefined;
+
+      const roomsPayload = bookingRoomSlots.map((s) => ({
+        roomTypeId: s.roomTypeId,
+        roomId: s.roomId || undefined,
+        customTotalAmount:
+          s.customTotalAmount.trim() !== '' ? Number(s.customTotalAmount) : undefined,
+      }));
 
       await pmsApi.createReservation({
         guestName: newBooking.guestName,
@@ -197,13 +253,13 @@ export default function ReservationsPage() {
         guestHomeAddress: newBooking.guestHomeAddress.trim() || undefined,
         passportOrId: newBooking.passportOrId,
         nationality: isSimplifiedGuestMode ? undefined : newBooking.nationality,
-        roomTypeId: newBooking.roomTypeId,
-        roomId: newBooking.roomId || undefined,
+        roomTypeId: roomsPayload[0].roomTypeId,
+        roomId: roomsPayload[0].roomId,
+        rooms: roomsPayload,
         checkInDate: newBooking.checkInDate,
         checkOutDate: newBooking.checkOutDate,
         checkInTime: newBooking.checkInTime || undefined,
         checkOutTime: newBooking.checkOutTime || undefined,
-        customTotalAmount: customRateVal,
         adultsCount: totalGuests,
         childrenCount: isSimplifiedGuestMode ? 0 : Number(newBooking.childrenCount),
         totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
@@ -214,6 +270,9 @@ export default function ReservationsPage() {
       });
 
       setAdditionalGuestIds([]);
+      setBookingRoomSlots([
+        { roomTypeId: roomTypes[0]?.id || '', roomId: '', customTotalAmount: '' },
+      ]);
       setNewBooking((prev) => ({
         ...prev,
         guestName: '',
@@ -221,7 +280,6 @@ export default function ReservationsPage() {
         guestPhone: '',
         guestHomeAddress: '',
         passportOrId: '',
-        customTotalAmount: '',
         depositPaid: 0,
         specialRequests: '',
       }));
@@ -424,12 +482,37 @@ export default function ReservationsPage() {
 
                         {/* Room & Tier */}
                         <td className="px-5 py-3.5">
-                          <div className="font-bold text-[#0F172A]">
-                            {res.room ? `#${res.room.roomNumber}` : 'Unassigned'}
-                          </div>
-                          <div className="text-[10.5px] text-[#64748B]">
-                            {res.roomType?.name || 'Standard Tier'}
-                          </div>
+                          {(() => {
+                            const roomNums = getReservationRoomNumbers(res);
+                            const roomsCount = getReservationRoomsCount(res);
+                            return (
+                              <>
+                                <div className="font-bold text-[#0F172A] flex items-center gap-1.5 flex-wrap">
+                                  <span>
+                                    {roomNums.length > 0
+                                      ? roomNums.map((n) => `#${n}`).join(', ')
+                                      : 'Unassigned'}
+                                  </span>
+                                  {roomsCount > 1 && (
+                                    <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 text-[9.5px] font-bold">
+                                      {roomsCount} ROOMS
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10.5px] text-[#64748B]">
+                                  {roomsCount > 1 && Array.isArray(res.reservationRooms)
+                                    ? Array.from(
+                                        new Set(
+                                          res.reservationRooms
+                                            .map((rr: any) => rr.roomType?.name)
+                                            .filter(Boolean),
+                                        ),
+                                      ).join(' + ') || res.roomType?.name || 'Group Booking'
+                                    : res.roomType?.name || 'Standard Tier'}
+                                </div>
+                              </>
+                            );
+                          })()}
                         </td>
 
                         {/* Stay Duration */}
@@ -679,7 +762,7 @@ export default function ReservationsPage() {
                   </div>
                 </div>
 
-                {/* Room Type & Pre-assignment */}
+                {/* Room Type & Pre-assignment (Multi-Room Family / Group Support) */}
                 {roomTypes.length === 0 ? (
                   <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs">
                     <p className="font-bold mb-1">No Room Types Available</p>
@@ -692,42 +775,133 @@ export default function ReservationsPage() {
                     </Link>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-[#334155] mb-1">Room Type</label>
-                      <select
-                        value={newBooking.roomTypeId}
-                        onChange={(e) => setNewBooking({ ...newBooking, roomTypeId: e.target.value })}
-                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold"
+                  <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-[#334155]">
+                        <BedDouble className="w-3.5 h-3.5 text-[#00C48C]" />
+                        <span>
+                          {bookingRoomSlots.length > 1
+                            ? `Rooms in Booking (${bookingRoomSlots.length})`
+                            : 'Room Selection'}
+                        </span>
+                        {bookingRoomSlots.length > 1 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-purple-100 text-purple-700 text-[10px] font-bold">
+                            FAMILY / GROUP
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleAddBookingRoomSlot}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#065F46] text-[10.5px] font-bold transition"
                       >
-                        {roomTypes.map((rt) => (
-                          <option key={rt.id} value={rt.id}>
-                            {rt.name} (Rs. {Number(rt.basePricePerNight).toLocaleString('en-LK')}/nt
-                            {rt.hourlyRate != null && Number(rt.hourlyRate) > 0
-                              ? ` · Rs. ${Number(rt.hourlyRate).toLocaleString('en-LK')}/hr`
-                              : ''}
-                            )
-                          </option>
-                        ))}
-                      </select>
+                        <Plus className="w-3 h-3" />
+                        <span>Add Another Room</span>
+                      </button>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-bold text-[#334155] mb-1">Assign Room (Optional)</label>
-                      <select
-                        value={newBooking.roomId}
-                        onChange={(e) => setNewBooking({ ...newBooking, roomId: e.target.value })}
-                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-semibold"
-                      >
-                        <option value="">Assign at Check-in</option>
-                        {availableRooms
-                          .filter((r) => r.status === 'AVAILABLE')
-                          .map((r) => (
-                            <option key={r.id} value={r.id}>
-                              #{r.roomNumber} ({r.roomType?.name})
-                            </option>
-                          ))}
-                      </select>
+                    <div className="space-y-2">
+                      {resolvedBookingSlots.map((slot, idx) => {
+                        const pickedElsewhere = new Set(
+                          bookingRoomSlots
+                            .filter((_, otherIdx) => otherIdx !== idx)
+                            .map((s) => s.roomId)
+                            .filter(Boolean),
+                        );
+                        const matchingAvailRooms = availableRooms.filter(
+                          (r) =>
+                            r.status === 'AVAILABLE' &&
+                            !pickedElsewhere.has(r.id) &&
+                            (!slot.roomTypeId || r.roomTypeId === slot.roomTypeId),
+                        );
+                        return (
+                          <div
+                            key={idx}
+                            className="p-2.5 rounded-xl bg-white border border-[#E2E8F0] space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-bold text-[#64748B]">
+                                Room {idx + 1}
+                              </span>
+                              {bookingRoomSlots.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveBookingRoomSlot(idx)}
+                                  className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-rose-500 hover:text-rose-700"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Remove</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10.5px] font-bold text-[#334155] mb-1">
+                                  Room Type
+                                </label>
+                                <select
+                                  value={slot.roomTypeId}
+                                  onChange={(e) =>
+                                    handleUpdateBookingRoomSlot(idx, 'roomTypeId', e.target.value)
+                                  }
+                                  className="w-full px-2.5 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold"
+                                >
+                                  {roomTypes.map((rt) => (
+                                    <option key={rt.id} value={rt.id}>
+                                      {rt.name} (Rs. {Number(rt.basePricePerNight).toLocaleString('en-LK')}/nt
+                                      {rt.hourlyRate != null && Number(rt.hourlyRate) > 0
+                                        ? ` · Rs. ${Number(rt.hourlyRate).toLocaleString('en-LK')}/hr`
+                                        : ''}
+                                      )
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[10.5px] font-bold text-[#334155] mb-1">
+                                  Assign Room (Optional)
+                                </label>
+                                <select
+                                  value={slot.roomId}
+                                  onChange={(e) =>
+                                    handleUpdateBookingRoomSlot(idx, 'roomId', e.target.value)
+                                  }
+                                  className="w-full px-2.5 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-semibold"
+                                >
+                                  <option value="">Assign at Check-in</option>
+                                  {matchingAvailRooms.map((r) => (
+                                    <option key={r.id} value={r.id}>
+                                      #{r.roomNumber} ({r.roomType?.name})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-[#64748B] font-medium">
+                                Custom room rate (optional):
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={slot.customTotalAmount}
+                                onChange={(e) =>
+                                  handleUpdateBookingRoomSlot(
+                                    idx,
+                                    'customTotalAmount',
+                                    e.target.value,
+                                  )
+                                }
+                                placeholder={`Auto: ${slot.autoAmt.toFixed(2)}`}
+                                className="w-36 px-2.5 py-1 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold text-[#0F172A] text-right focus:bg-white focus:outline-none focus:border-[#00C48C]"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -796,40 +970,23 @@ export default function ReservationsPage() {
                   </div>
                 )}
 
-                {/* Estimated Lodging & Custom Rate Override */}
-                {selectedBookingRoomType && (
-                  <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#065F46]">
-                        {isBookingSameDay
-                          ? `Short Stay (${bookingShortStayHours} hrs · ${formatTime12h(newBooking.checkInTime)} → ${formatTime12h(newBooking.checkOutTime)})`
-                          : `Estimated Lodging (${bookingNights} ${bookingNights === 1 ? 'Night' : 'Nights'})`}
-                      </span>
-                      <span className="font-mono font-extrabold text-[#065F46]">
-                        Rs.{' '}
-                        {(newBooking.customTotalAmount.trim() !== '' &&
-                        !isNaN(Number(newBooking.customTotalAmount))
-                          ? Number(newBooking.customTotalAmount)
-                          : autoBookingTotal
-                        ).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-[#A7F3D0]/70">
-                      <label className="text-[11px] font-bold text-[#065F46]">
-                        Custom Lodging Amount (Optional)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={newBooking.customTotalAmount}
-                        onChange={(e) =>
-                          setNewBooking({ ...newBooking, customTotalAmount: e.target.value })
-                        }
-                        placeholder={`Auto: ${autoBookingTotal.toFixed(2)}`}
-                        className="w-40 px-2.5 py-1.5 bg-white border border-[#A7F3D0] rounded-lg text-xs font-mono font-bold text-[#0F172A] text-right focus:outline-none focus:border-[#00C48C]"
-                      />
-                    </div>
+                {/* Combined Estimated Lodging */}
+                {roomTypes.length > 0 && (
+                  <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#065F46]">
+                      {bookingRoomSlots.length > 1
+                        ? `Combined Lodging (${bookingRoomSlots.length} Rooms · `
+                        : 'Estimated Lodging ('}
+                      {isBookingSameDay
+                        ? `Short Stay ${bookingShortStayHours} hrs · ${formatTime12h(newBooking.checkInTime)} → ${formatTime12h(newBooking.checkOutTime)})`
+                        : `${bookingNights} ${bookingNights === 1 ? 'Night' : 'Nights'})`}
+                    </span>
+                    <span className="font-mono font-extrabold text-[#065F46]">
+                      Rs.{' '}
+                      {combinedBookingTotal.toLocaleString('en-LK', {
+                        minimumFractionDigits: 2,
+                      })}
+                    </span>
                   </div>
                 )}
 

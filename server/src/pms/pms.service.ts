@@ -12,6 +12,7 @@ import {
   CleanlinessStatus,
   Guest,
   Reservation,
+  ReservationRoom,
   ReservationStatus,
   StayType,
   GuestFolio,
@@ -283,6 +284,12 @@ export class PmsService {
     reservation: Reservation,
     room: Room,
     prop?: Property | null,
+    reservationRooms?: Array<{
+      room?: Room | null;
+      roomType?: RoomType | null;
+      nightlyRate: number;
+      totalAmount: number;
+    }>,
   ): Promise<GuestFolio> {
     const folioRepo = manager.getRepository(GuestFolio);
     let folio = await folioRepo.findOne({
@@ -324,22 +331,55 @@ export class PmsService {
             reservation.checkOutTime,
           )}`
         : '';
-    const lodgingDescription = isShortStay
-      ? `Short Stay Lodging (${Number(reservation.durationHours || 0)} hrs${stayTimeLabel})`
-      : `Lodging (${reservation.nightsCount} ${
-          reservation.nightsCount === 1 ? 'Night' : 'Nights'
-        } @ ${currencyPrefix} ${Number(reservation.nightlyRate).toLocaleString('en-US', {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        })}/night${stayTimeLabel})`;
 
-    await itemRepo.save({
-      folioId: folio.id,
-      chargeType: FolioChargeType.ROOM_CHARGE,
-      description: lodgingDescription,
-      amount: lodgingAmount,
-      referenceId: reservation.reservationNumber,
-    });
+    const activeSlots =
+      Array.isArray(reservationRooms) && reservationRooms.length > 1
+        ? reservationRooms
+        : null;
+
+    if (activeSlots) {
+      for (let i = 0; i < activeSlots.length; i++) {
+        const slot = activeSlots[i];
+        const roomLabel = slot.room?.roomNumber
+          ? `Room #${slot.room.roomNumber}`
+          : `Room ${i + 1}`;
+        const tierLabel = slot.roomType?.name ? ` (${slot.roomType.name})` : '';
+        const slotDesc = isShortStay
+          ? `${roomLabel}${tierLabel} — Short Stay (${Number(
+              reservation.durationHours || 0,
+            )} hrs${stayTimeLabel})`
+          : `${roomLabel}${tierLabel} — ${reservation.nightsCount} ${
+              reservation.nightsCount === 1 ? 'Night' : 'Nights'
+            } @ ${currencyPrefix} ${Number(slot.nightlyRate).toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}/night${stayTimeLabel}`;
+        await itemRepo.save({
+          folioId: folio.id,
+          chargeType: FolioChargeType.ROOM_CHARGE,
+          description: slotDesc.slice(0, 255),
+          amount: Number(slot.totalAmount),
+          referenceId: reservation.reservationNumber,
+        });
+      }
+    } else {
+      const lodgingDescription = isShortStay
+        ? `Short Stay Lodging (${Number(reservation.durationHours || 0)} hrs${stayTimeLabel})`
+        : `Lodging (${reservation.nightsCount} ${
+            reservation.nightsCount === 1 ? 'Night' : 'Nights'
+          } @ ${currencyPrefix} ${Number(reservation.nightlyRate).toLocaleString('en-US', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}/night${stayTimeLabel})`;
+
+      await itemRepo.save({
+        folioId: folio.id,
+        chargeType: FolioChargeType.ROOM_CHARGE,
+        description: lodgingDescription,
+        amount: lodgingAmount,
+        referenceId: reservation.reservationNumber,
+      });
+    }
 
     if (taxAmount > 0) {
       await itemRepo.save({
@@ -712,6 +752,9 @@ export class PmsService {
       .leftJoinAndSelect('res.guest', 'guest')
       .leftJoinAndSelect('res.roomType', 'roomType')
       .leftJoinAndSelect('res.room', 'room')
+      .leftJoinAndSelect('res.reservationRooms', 'resRooms')
+      .leftJoinAndSelect('resRooms.room', 'resRoomPhysical')
+      .leftJoinAndSelect('resRooms.roomType', 'resRoomType')
       .where('res.tenantId = :tenantId', { tenantId })
       .andWhere('res.propertyId = :propertyId', { propertyId });
 
@@ -721,7 +764,7 @@ export class PmsService {
 
     if (search) {
       qb.andWhere(
-        '(res.reservationNumber LIKE :q OR guest.fullName LIKE :q OR guest.email LIKE :q OR room.roomNumber LIKE :q)',
+        '(res.reservationNumber LIKE :q OR guest.fullName LIKE :q OR guest.email LIKE :q OR room.roomNumber LIKE :q OR resRoomPhysical.roomNumber LIKE :q)',
         { q: `%${search}%` },
       );
     }
@@ -810,8 +853,16 @@ export class PmsService {
       homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
-      roomTypeId: string;
+      roomTypeId?: string;
       roomId?: string;
+      rooms?: Array<{
+        roomTypeId: string;
+        roomId?: string;
+        customTotalAmount?: number | string | null;
+        adultsCount?: number;
+        childrenCount?: number;
+        notes?: string;
+      }>;
       checkInDate: string;
       checkOutDate: string;
       checkInTime?: string;
@@ -874,32 +925,98 @@ export class PmsService {
         }
       }
 
-      // 2. Resolve RoomType & Rates
-      const roomType = await queryRunner.manager.getRepository(RoomType).findOne({
-        where: { id: dto.roomTypeId, tenantId, propertyId },
-      });
-      if (!roomType) throw new NotFoundException('Selected room type not found');
+      // 2. Build Room Slots (supports single or multi-room family/group booking)
+      const requestedSlots =
+        Array.isArray(dto.rooms) && dto.rooms.length > 0
+          ? dto.rooms
+          : [
+              {
+                roomTypeId: dto.roomTypeId || '',
+                roomId: dto.roomId,
+                customTotalAmount: dto.customTotalAmount,
+                adultsCount: guestConfig.adultsCount,
+                childrenCount: guestConfig.childrenCount,
+              },
+            ];
 
-      // Validate pre-assigned room belongs to this tenant/property
-      if (dto.roomId) {
-        const assignedRoom = await queryRunner.manager.getRepository(Room).findOne({
-          where: { id: dto.roomId, tenantId, propertyId },
-        });
-        if (!assignedRoom) {
-          throw new NotFoundException('Selected room not found on this property');
-        }
+      if (requestedSlots.length === 0) {
+        throw new BadRequestException('At least one room must be selected');
       }
 
-      // 3. Compute schedule & pricing (Overnight or Time-Based Short Stay)
-      const schedule = this.resolveStayScheduleAndPricing({
-        checkInDate: dto.checkInDate,
-        checkOutDate: dto.checkOutDate,
-        checkInTime: dto.checkInTime,
-        checkOutTime: dto.checkOutTime,
-        customTotalAmount: dto.customTotalAmount,
-        basePricePerNight: Number(roomType.basePricePerNight),
-        hourlyRate: roomType.hourlyRate,
-      });
+      const assignedRoomIds = new Set<string>();
+      const preparedSlots: Array<{
+        roomType: RoomType;
+        roomId: string | null;
+        schedule: ReturnType<PmsService['resolveStayScheduleAndPricing']>;
+        adultsCount: number;
+        childrenCount: number;
+        notes: string | null;
+      }> = [];
+
+      for (const slot of requestedSlots) {
+        if (!slot.roomTypeId) {
+          throw new BadRequestException('Room type is required for every room in the booking');
+        }
+        const roomType = await queryRunner.manager.getRepository(RoomType).findOne({
+          where: { id: slot.roomTypeId, tenantId, propertyId },
+        });
+        if (!roomType) throw new NotFoundException('Selected room type not found');
+
+        let assignedRoomId: string | null = null;
+        if (slot.roomId) {
+          if (assignedRoomIds.has(slot.roomId)) {
+            throw new BadRequestException(
+              'The same physical room cannot be selected more than once in a booking',
+            );
+          }
+          const assignedRoom = await queryRunner.manager.getRepository(Room).findOne({
+            where: { id: slot.roomId, tenantId, propertyId },
+          });
+          if (!assignedRoom) {
+            throw new NotFoundException('Selected room not found on this property');
+          }
+          assignedRoomIds.add(assignedRoom.id);
+          assignedRoomId = assignedRoom.id;
+        }
+
+        const slotCustomAmount =
+          slot.customTotalAmount !== undefined
+            ? slot.customTotalAmount
+            : requestedSlots.length === 1
+            ? dto.customTotalAmount
+            : undefined;
+
+        const schedule = this.resolveStayScheduleAndPricing({
+          checkInDate: dto.checkInDate,
+          checkOutDate: dto.checkOutDate,
+          checkInTime: dto.checkInTime,
+          checkOutTime: dto.checkOutTime,
+          customTotalAmount: slotCustomAmount,
+          basePricePerNight: Number(roomType.basePricePerNight),
+          hourlyRate: roomType.hourlyRate,
+        });
+
+        preparedSlots.push({
+          roomType,
+          roomId: assignedRoomId,
+          schedule,
+          adultsCount: Math.max(1, Number(slot.adultsCount) || 1),
+          childrenCount: Math.max(0, Number(slot.childrenCount) || 0),
+          notes: slot.notes?.trim() || null,
+        });
+      }
+
+      const primarySlot = preparedSlots[0];
+      const combinedTotalAmount = Number(
+        preparedSlots
+          .reduce((sum, s) => sum + Number(s.schedule.totalAmount), 0)
+          .toFixed(2),
+      );
+      const combinedNightlyRate = Number(
+        preparedSlots
+          .reduce((sum, s) => sum + Number(s.schedule.nightlyRate), 0)
+          .toFixed(2),
+      );
 
       // 4. Generate Reservation Number
       const count = await queryRunner.manager
@@ -913,19 +1030,19 @@ export class PmsService {
         propertyId,
         reservationNumber,
         guestId: guest.id,
-        roomTypeId: roomType.id,
-        roomId: dto.roomId || undefined,
+        roomTypeId: primarySlot.roomType.id,
+        roomId: primarySlot.roomId || undefined,
         checkInDate: dto.checkInDate,
         checkOutDate: dto.checkOutDate,
-        stayType: schedule.stayType,
-        checkInTime: schedule.checkInTime,
-        checkOutTime: schedule.checkOutTime,
-        durationHours: schedule.durationHours,
-        nightsCount: schedule.nightsCount,
+        stayType: primarySlot.schedule.stayType,
+        checkInTime: primarySlot.schedule.checkInTime,
+        checkOutTime: primarySlot.schedule.checkOutTime,
+        durationHours: primarySlot.schedule.durationHours,
+        nightsCount: primarySlot.schedule.nightsCount,
         adultsCount: guestConfig.adultsCount,
         childrenCount: guestConfig.childrenCount,
-        nightlyRate: schedule.nightlyRate,
-        totalAmount: schedule.totalAmount,
+        nightlyRate: combinedNightlyRate,
+        totalAmount: combinedTotalAmount,
         depositPaid: Number(dto.depositPaid) || 0,
         status: ReservationStatus.CONFIRMED,
         source: dto.source || 'DIRECT',
@@ -937,11 +1054,32 @@ export class PmsService {
         .getRepository(Reservation)
         .save(reservation);
 
-      // If room was pre-assigned, mark it RESERVED
-      if (dto.roomId) {
+      // 6. Save ReservationRoom rows for every room in the booking
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
+      const savedResRooms: ReservationRoom[] = [];
+      for (const slot of preparedSlots) {
+        const rr = resRoomRepo.create({
+          tenantId,
+          propertyId,
+          reservationId: savedReservation.id,
+          roomTypeId: slot.roomType.id,
+          roomId: slot.roomId,
+          status: ReservationStatus.CONFIRMED,
+          nightlyRate: slot.schedule.nightlyRate,
+          totalAmount: slot.schedule.totalAmount,
+          adultsCount: slot.adultsCount,
+          childrenCount: slot.childrenCount,
+          notes: slot.notes,
+        });
+        savedResRooms.push(await resRoomRepo.save(rr));
+      }
+      savedReservation.reservationRooms = savedResRooms;
+
+      // Mark any pre-assigned physical rooms as RESERVED
+      for (const assignedId of assignedRoomIds) {
         await queryRunner.manager
           .getRepository(Room)
-          .update({ id: dto.roomId, tenantId, propertyId }, { status: RoomStatus.RESERVED });
+          .update({ id: assignedId, tenantId, propertyId }, { status: RoomStatus.RESERVED });
       }
 
       // Log Audit
@@ -955,10 +1093,11 @@ export class PmsService {
         details: JSON.stringify({
           reservationNumber,
           guest: guest.fullName,
-          stayType: schedule.stayType,
-          checkInTime: schedule.checkInTime,
-          checkOutTime: schedule.checkOutTime,
-          totalAmount: schedule.totalAmount,
+          roomsCount: preparedSlots.length,
+          stayType: primarySlot.schedule.stayType,
+          checkInTime: primarySlot.schedule.checkInTime,
+          checkOutTime: primarySlot.schedule.checkOutTime,
+          totalAmount: combinedTotalAmount,
         }),
       });
 
@@ -979,7 +1118,7 @@ export class PmsService {
     rawTenantId: string,
     rawPropertyId: string,
     reservationId: string,
-    roomId: string,
+    roomId: string | undefined,
     userId: string,
     guestUpdates?: {
       passportOrId?: string;
@@ -989,6 +1128,8 @@ export class PmsService {
       homeAddress?: string;
       specialRequests?: string;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
+      reservationRoomId?: string;
+      roomAssignments?: Array<{ reservationRoomId: string; roomId: string }>;
     },
   ) {
     const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
@@ -1004,15 +1145,19 @@ export class PmsService {
 
     try {
       const resRepo = queryRunner.manager.getRepository(Reservation);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
+      const roomRepo = queryRunner.manager.getRepository(Room);
+
       const reservation = await resRepo.findOne({
         where: { id: reservationId, tenantId, propertyId },
-        relations: { guest: true, roomType: true },
+        relations: {
+          guest: true,
+          roomType: true,
+          reservationRooms: { room: true, roomType: true },
+        },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
 
-      if (reservation.status === ReservationStatus.CHECKED_IN) {
-        throw new BadRequestException('Guest is already checked in');
-      }
       if (reservation.status === ReservationStatus.CHECKED_OUT) {
         throw new BadRequestException('Reservation has already been checked out');
       }
@@ -1023,35 +1168,135 @@ export class PmsService {
         throw new BadRequestException('Cannot check in a NO_SHOW reservation');
       }
 
-      // Validate Room
-      const targetRoomId = roomId || reservation.roomId;
-      if (!targetRoomId) throw new BadRequestException('A room must be assigned for check-in');
+      const existingSlots = reservation.reservationRooms || [];
+      const hasMultiRoomPending = existingSlots.some(
+        (rr) => rr.status === ReservationStatus.CONFIRMED,
+      );
 
-      const room = await queryRunner.manager.getRepository(Room).findOne({
-        where: { id: targetRoomId, tenantId, propertyId },
-      });
-      if (!room) throw new NotFoundException('Assigned room not found');
+      if (reservation.status === ReservationStatus.CHECKED_IN && !hasMultiRoomPending) {
+        throw new BadRequestException('Guest is already checked in');
+      }
 
-      if (room.status === RoomStatus.OCCUPIED && reservation.roomId !== room.id) {
-        throw new BadRequestException(
-          `Room ${room.roomNumber} is currently occupied by another guest`,
-        );
-      }
-      if (room.status === RoomStatus.MAINTENANCE) {
-        throw new BadRequestException(
-          `Room ${room.roomNumber} is under maintenance and cannot be checked in`,
-        );
-      }
-      if (room.status === RoomStatus.OUT_OF_SERVICE) {
-        throw new BadRequestException(`Room ${room.roomNumber} is out of service`);
-      }
+      // Build assignments to check in
+      let assignmentsToProcess: Array<{
+        slot: ReservationRoom | null;
+        targetRoomId: string;
+      }> = [];
+
       if (
-        room.cleanlinessStatus === CleanlinessStatus.DIRTY ||
-        room.cleanlinessStatus === CleanlinessStatus.IN_CLEANING
+        Array.isArray(guestUpdates?.roomAssignments) &&
+        guestUpdates.roomAssignments.length > 0
       ) {
-        throw new BadRequestException(
-          `Room ${room.roomNumber} is currently ${room.cleanlinessStatus}. Please inspect and mark CLEAN before checking in.`,
-        );
+        for (const a of guestUpdates.roomAssignments) {
+          const slot = existingSlots.find((s) => s.id === a.reservationRoomId);
+          if (!slot) {
+            throw new NotFoundException('Selected reservation room slot not found');
+          }
+          if (slot.status !== ReservationStatus.CONFIRMED) continue;
+          const resolvedRoomId = a.roomId || slot.roomId || '';
+          if (!resolvedRoomId) {
+            throw new BadRequestException(
+              `A physical room must be assigned for ${slot.roomType?.name || 'each room'}`,
+            );
+          }
+          assignmentsToProcess.push({ slot, targetRoomId: resolvedRoomId });
+        }
+        if (assignmentsToProcess.length === 0) {
+          throw new BadRequestException('All selected rooms are already checked in');
+        }
+      } else if (guestUpdates?.reservationRoomId) {
+        const slot = existingSlots.find((s) => s.id === guestUpdates.reservationRoomId);
+        if (!slot) throw new NotFoundException('Reservation room slot not found');
+        if (slot.status !== ReservationStatus.CONFIRMED) {
+          throw new BadRequestException('This room is already checked in or closed');
+        }
+        const resolvedRoomId = roomId || slot.roomId || '';
+        if (!resolvedRoomId) {
+          throw new BadRequestException('A room must be assigned for check-in');
+        }
+        assignmentsToProcess.push({ slot, targetRoomId: resolvedRoomId });
+      } else if (existingSlots.length > 0) {
+        // Legacy single-call or default first pending room
+        const pendingSlot =
+          existingSlots.find((s) => s.status === ReservationStatus.CONFIRMED) ||
+          existingSlots[0];
+        const resolvedRoomId = roomId || pendingSlot.roomId || reservation.roomId || '';
+        if (!resolvedRoomId) {
+          throw new BadRequestException('A room must be assigned for check-in');
+        }
+        assignmentsToProcess.push({ slot: pendingSlot, targetRoomId: resolvedRoomId });
+      } else {
+        // Legacy reservation without reservation_rooms rows
+        const targetRoomId = roomId || reservation.roomId || '';
+        if (!targetRoomId) {
+          throw new BadRequestException('A room must be assigned for check-in');
+        }
+        assignmentsToProcess.push({ slot: null, targetRoomId });
+      }
+
+      // Check for duplicate physical rooms in the batch
+      const seenRoomIds = new Set<string>();
+      const occupiedRooms: Room[] = [];
+
+      for (const item of assignmentsToProcess) {
+        if (seenRoomIds.has(item.targetRoomId)) {
+          throw new BadRequestException(
+            'Cannot assign the same physical room to multiple rooms in this check-in',
+          );
+        }
+        seenRoomIds.add(item.targetRoomId);
+
+        const room = await roomRepo.findOne({
+          where: { id: item.targetRoomId, tenantId, propertyId },
+        });
+        if (!room) throw new NotFoundException('Assigned room not found');
+
+        const alreadyOwned =
+          (item.slot && item.slot.roomId === room.id) ||
+          (!item.slot && reservation.roomId === room.id);
+
+        if (room.status === RoomStatus.OCCUPIED && !alreadyOwned) {
+          throw new BadRequestException(
+            `Room ${room.roomNumber} is currently occupied by another guest`,
+          );
+        }
+        if (room.status === RoomStatus.MAINTENANCE) {
+          throw new BadRequestException(
+            `Room ${room.roomNumber} is under maintenance and cannot be checked in`,
+          );
+        }
+        if (room.status === RoomStatus.OUT_OF_SERVICE) {
+          throw new BadRequestException(`Room ${room.roomNumber} is out of service`);
+        }
+        if (
+          room.cleanlinessStatus === CleanlinessStatus.DIRTY ||
+          room.cleanlinessStatus === CleanlinessStatus.IN_CLEANING
+        ) {
+          throw new BadRequestException(
+            `Room ${room.roomNumber} is currently ${room.cleanlinessStatus}. Please inspect and mark CLEAN before checking in.`,
+          );
+        }
+
+        // Release previously pre-assigned RESERVED room if reassigned
+        const prevRoomId = item.slot ? item.slot.roomId : reservation.roomId;
+        if (prevRoomId && prevRoomId !== room.id) {
+          await roomRepo.update(
+            { id: prevRoomId, tenantId, propertyId, status: RoomStatus.RESERVED },
+            { status: RoomStatus.AVAILABLE },
+          );
+        }
+
+        room.status = RoomStatus.OCCUPIED;
+        const savedRoom = await roomRepo.save(room);
+        occupiedRooms.push(savedRoom);
+
+        if (item.slot) {
+          item.slot.roomId = savedRoom.id;
+          item.slot.room = savedRoom;
+          item.slot.status = ReservationStatus.CHECKED_IN;
+          item.slot.checkedInAt = new Date();
+          await resRoomRepo.save(item.slot);
+        }
       }
 
       // Update optional registration verification fields on Guest & Reservation
@@ -1116,21 +1361,12 @@ export class PmsService {
         }
       }
 
-      // If switching from another pre-assigned RESERVED room, release the previous room
-      if (reservation.roomId && reservation.roomId !== room.id) {
-        await queryRunner.manager.getRepository(Room).update(
-          { id: reservation.roomId, tenantId, propertyId, status: RoomStatus.RESERVED },
-          { status: RoomStatus.AVAILABLE },
-        );
-      }
-
-      // Update Room to OCCUPIED
-      room.status = RoomStatus.OCCUPIED;
-      await queryRunner.manager.getRepository(Room).save(room);
-
       // Update Reservation
+      const primaryRoom = occupiedRooms[0];
       reservation.status = ReservationStatus.CHECKED_IN;
-      reservation.roomId = room.id;
+      if (!reservation.roomId || existingSlots.length <= 1) {
+        reservation.roomId = primaryRoom.id;
+      }
       await resRepo.save(reservation);
 
       const prop = await queryRunner.manager.getRepository(Property).findOne({
@@ -1142,8 +1378,9 @@ export class PmsService {
         tenantId,
         propertyId,
         reservation,
-        room,
+        primaryRoom,
         prop,
+        existingSlots.length > 1 ? existingSlots : undefined,
       );
 
       // Log Audit
@@ -1156,7 +1393,8 @@ export class PmsService {
         entityId: reservation.id,
         details: JSON.stringify({
           reservationNumber: reservation.reservationNumber,
-          room: room.roomNumber,
+          rooms: occupiedRooms.map((r) => r.roomNumber),
+          room: primaryRoom.roomNumber,
           guest: reservation.guest?.fullName,
         }),
       });
@@ -1164,7 +1402,9 @@ export class PmsService {
       await queryRunner.commitTransaction();
 
       try {
-        this.eventsGateway.notifyRoomStatusUpdate(propertyId, room);
+        for (const r of occupiedRooms) {
+          this.eventsGateway.notifyRoomStatusUpdate(propertyId, r);
+        }
         if (folio) {
           this.eventsGateway.notifyFolioUpdate(propertyId, folio);
         }
@@ -1192,7 +1432,14 @@ export class PmsService {
       homeAddress?: string;
       passportOrId?: string;
       nationality?: string;
-      roomId: string;
+      roomId?: string;
+      rooms?: Array<{
+        roomId: string;
+        customTotalAmount?: number | string | null;
+        adultsCount?: number;
+        childrenCount?: number;
+        notes?: string;
+      }>;
       checkInDate?: string;
       checkOutDate: string;
       checkInTime?: string;
@@ -1210,8 +1457,15 @@ export class PmsService {
     if (!dto.guestName?.trim()) {
       throw new BadRequestException('Guest full name is required');
     }
-    if (!dto.roomId) {
-      throw new BadRequestException('A physical room must be selected for walk-in check-in');
+    const requestedRooms =
+      Array.isArray(dto.rooms) && dto.rooms.length > 0
+        ? dto.rooms
+        : dto.roomId
+        ? [{ roomId: dto.roomId, customTotalAmount: dto.customTotalAmount }]
+        : [];
+
+    if (requestedRooms.length === 0) {
+      throw new BadRequestException('At least one physical room must be selected for walk-in check-in');
     }
 
     const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
@@ -1229,32 +1483,68 @@ export class PmsService {
       });
       const checkInDate = dto.checkInDate || this.getPropertyDateStr(prop?.timezone);
 
-      const room = await queryRunner.manager.getRepository(Room).findOne({
-        where: { id: dto.roomId, tenantId, propertyId },
-        relations: { roomType: true },
-      });
-      if (!room) throw new NotFoundException('Selected room not found on this property');
+      const roomRepo = queryRunner.manager.getRepository(Room);
+      const seenIds = new Set<string>();
+      const preparedRooms: Array<{
+        room: Room;
+        schedule: ReturnType<PmsService['resolveStayScheduleAndPricing']>;
+        adultsCount: number;
+        childrenCount: number;
+        notes: string | null;
+      }> = [];
 
-      const schedule = this.resolveStayScheduleAndPricing({
-        checkInDate,
-        checkOutDate: dto.checkOutDate,
-        checkInTime: dto.checkInTime,
-        checkOutTime: dto.checkOutTime,
-        customTotalAmount: dto.customTotalAmount,
-        basePricePerNight: Number(room.roomType?.basePricePerNight || 0),
-        hourlyRate: room.roomType?.hourlyRate ?? null,
-      });
+      for (const reqRoom of requestedRooms) {
+        if (!reqRoom.roomId) {
+          throw new BadRequestException('Every selected room slot must have a physical room');
+        }
+        if (seenIds.has(reqRoom.roomId)) {
+          throw new BadRequestException(
+            'The same physical room cannot be selected more than once',
+          );
+        }
+        seenIds.add(reqRoom.roomId);
 
-      if (room.status !== RoomStatus.AVAILABLE) {
-        throw new BadRequestException(`Room ${room.roomNumber} is currently ${room.status}`);
-      }
-      if (
-        room.cleanlinessStatus === CleanlinessStatus.DIRTY ||
-        room.cleanlinessStatus === CleanlinessStatus.IN_CLEANING
-      ) {
-        throw new BadRequestException(
-          `Room ${room.roomNumber} is ${room.cleanlinessStatus}. Please mark CLEAN before check-in.`,
-        );
+        const room = await roomRepo.findOne({
+          where: { id: reqRoom.roomId, tenantId, propertyId },
+          relations: { roomType: true },
+        });
+        if (!room) throw new NotFoundException('Selected room not found on this property');
+        if (room.status !== RoomStatus.AVAILABLE) {
+          throw new BadRequestException(`Room ${room.roomNumber} is currently ${room.status}`);
+        }
+        if (
+          room.cleanlinessStatus === CleanlinessStatus.DIRTY ||
+          room.cleanlinessStatus === CleanlinessStatus.IN_CLEANING
+        ) {
+          throw new BadRequestException(
+            `Room ${room.roomNumber} is ${room.cleanlinessStatus}. Please mark CLEAN before check-in.`,
+          );
+        }
+
+        const slotCustom =
+          reqRoom.customTotalAmount !== undefined
+            ? reqRoom.customTotalAmount
+            : requestedRooms.length === 1
+            ? dto.customTotalAmount
+            : undefined;
+
+        const schedule = this.resolveStayScheduleAndPricing({
+          checkInDate,
+          checkOutDate: dto.checkOutDate,
+          checkInTime: dto.checkInTime,
+          checkOutTime: dto.checkOutTime,
+          customTotalAmount: slotCustom,
+          basePricePerNight: Number(room.roomType?.basePricePerNight || 0),
+          hourlyRate: room.roomType?.hourlyRate ?? null,
+        });
+
+        preparedRooms.push({
+          room,
+          schedule,
+          adultsCount: Math.max(1, Number(reqRoom.adultsCount) || 1),
+          childrenCount: Math.max(0, Number(reqRoom.childrenCount) || 0),
+          notes: reqRoom.notes?.trim() || null,
+        });
       }
 
       const resolvedAddress = (dto.guestHomeAddress ?? dto.homeAddress)?.trim() || undefined;
@@ -1284,6 +1574,17 @@ export class PmsService {
       }
       guest = await guestRepo.save(guest);
 
+      const primaryEntry = preparedRooms[0];
+      const combinedTotalAmount = Number(
+        preparedRooms
+          .reduce((sum, p) => sum + Number(p.schedule.totalAmount), 0)
+          .toFixed(2),
+      );
+      const combinedNightlyRate = Number(
+        preparedRooms
+          .reduce((sum, p) => sum + Number(p.schedule.nightlyRate), 0)
+          .toFixed(2),
+      );
       const depositPaid = Math.max(0, Number(dto.depositPaid || 0));
 
       const resRepo = queryRunner.manager.getRepository(Reservation);
@@ -1296,19 +1597,19 @@ export class PmsService {
           propertyId,
           reservationNumber,
           guestId: guest.id,
-          roomTypeId: room.roomTypeId,
-          roomId: room.id,
+          roomTypeId: primaryEntry.room.roomTypeId,
+          roomId: primaryEntry.room.id,
           checkInDate,
           checkOutDate: dto.checkOutDate,
-          stayType: schedule.stayType,
-          checkInTime: schedule.checkInTime,
-          checkOutTime: schedule.checkOutTime,
-          durationHours: schedule.durationHours,
-          nightsCount: schedule.nightsCount,
+          stayType: primaryEntry.schedule.stayType,
+          checkInTime: primaryEntry.schedule.checkInTime,
+          checkOutTime: primaryEntry.schedule.checkOutTime,
+          durationHours: primaryEntry.schedule.durationHours,
+          nightsCount: primaryEntry.schedule.nightsCount,
           adultsCount: guestConfig.adultsCount,
           childrenCount: guestConfig.childrenCount,
-          nightlyRate: schedule.nightlyRate,
-          totalAmount: schedule.totalAmount,
+          nightlyRate: combinedNightlyRate,
+          totalAmount: combinedTotalAmount,
           depositPaid,
           status: ReservationStatus.CHECKED_IN,
           source: 'WALK_IN',
@@ -1317,16 +1618,42 @@ export class PmsService {
         }),
       );
 
-      room.status = RoomStatus.OCCUPIED;
-      await queryRunner.manager.getRepository(Room).save(room);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
+      const now = new Date();
+      const savedResRooms: ReservationRoom[] = [];
+      for (const entry of preparedRooms) {
+        entry.room.status = RoomStatus.OCCUPIED;
+        await roomRepo.save(entry.room);
+        const rr = await resRoomRepo.save(
+          resRoomRepo.create({
+            tenantId,
+            propertyId,
+            reservationId: reservation.id,
+            roomTypeId: entry.room.roomTypeId,
+            roomId: entry.room.id,
+            status: ReservationStatus.CHECKED_IN,
+            nightlyRate: entry.schedule.nightlyRate,
+            totalAmount: entry.schedule.totalAmount,
+            adultsCount: entry.adultsCount,
+            childrenCount: entry.childrenCount,
+            checkedInAt: now,
+            notes: entry.notes,
+          }),
+        );
+        rr.room = entry.room;
+        rr.roomType = entry.room.roomType;
+        savedResRooms.push(rr);
+      }
+      reservation.reservationRooms = savedResRooms;
 
       const folio = await this.openFolioForReservation(
         queryRunner.manager,
         tenantId,
         propertyId,
         reservation,
-        room,
+        primaryEntry.room,
         prop,
+        savedResRooms.length > 1 ? savedResRooms : undefined,
       );
 
       await queryRunner.manager.getRepository(AuditLog).save({
@@ -1338,7 +1665,8 @@ export class PmsService {
         entityId: reservation.id,
         details: JSON.stringify({
           reservationNumber,
-          room: room.roomNumber,
+          rooms: preparedRooms.map((p) => p.room.roomNumber),
+          room: primaryEntry.room.roomNumber,
           guest: guest.fullName,
           depositPaid,
         }),
@@ -1347,7 +1675,9 @@ export class PmsService {
       await queryRunner.commitTransaction();
 
       try {
-        this.eventsGateway.notifyRoomStatusUpdate(propertyId, room);
+        for (const entry of preparedRooms) {
+          this.eventsGateway.notifyRoomStatusUpdate(propertyId, entry.room);
+        }
         this.eventsGateway.notifyFolioUpdate(propertyId, folio);
       } catch (err) {
         console.error('Failed to dispatch websocket events on walk-in check-in:', err);
@@ -1369,7 +1699,12 @@ export class PmsService {
     rawTenantId: string,
     rawPropertyId: string,
     reservationId: string,
-    dto: { targetRoomId: string; reason?: string; adjustRate?: boolean },
+    dto: {
+      targetRoomId: string;
+      reservationRoomId?: string;
+      reason?: string;
+      adjustRate?: boolean;
+    },
     userId: string,
   ) {
     if (!dto.targetRoomId) {
@@ -1386,15 +1721,40 @@ export class PmsService {
 
     try {
       const resRepo = queryRunner.manager.getRepository(Reservation);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
       const reservation = await resRepo.findOne({
         where: { id: reservationId, tenantId, propertyId },
-        relations: { guest: true, room: true, roomType: true },
+        relations: {
+          guest: true,
+          room: true,
+          roomType: true,
+          reservationRooms: { room: true, roomType: true },
+        },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
       if (reservation.status !== ReservationStatus.CHECKED_IN) {
         throw new BadRequestException('Room moves are only allowed for checked-in guests');
       }
-      if (reservation.roomId === dto.targetRoomId) {
+
+      const slots = reservation.reservationRooms || [];
+      let targetSlot: ReservationRoom | null = null;
+      if (dto.reservationRoomId) {
+        targetSlot = slots.find((s) => s.id === dto.reservationRoomId) || null;
+        if (!targetSlot) {
+          throw new NotFoundException('Selected reservation room not found');
+        }
+        if (targetSlot.status !== ReservationStatus.CHECKED_IN) {
+          throw new BadRequestException('Only checked-in rooms can be moved');
+        }
+      } else if (slots.length > 0) {
+        targetSlot =
+          slots.find((s) => s.roomId === reservation.roomId && s.status === ReservationStatus.CHECKED_IN) ||
+          slots.find((s) => s.status === ReservationStatus.CHECKED_IN) ||
+          null;
+      }
+
+      const currentRoomId = targetSlot ? targetSlot.roomId : reservation.roomId;
+      if (currentRoomId === dto.targetRoomId) {
         throw new BadRequestException('Guest is already assigned to this room');
       }
 
@@ -1416,7 +1776,7 @@ export class PmsService {
         );
       }
 
-      const previousRoom = reservation.room;
+      const previousRoom = targetSlot ? targetSlot.room : reservation.room;
       if (previousRoom) {
         previousRoom.status = RoomStatus.AVAILABLE;
         previousRoom.cleanlinessStatus = CleanlinessStatus.DIRTY;
@@ -1434,11 +1794,12 @@ export class PmsService {
         lock: { mode: 'pessimistic_write' },
       });
 
-      const oldRate = Number(reservation.nightlyRate);
+      const oldRate = Number(targetSlot ? targetSlot.nightlyRate : reservation.nightlyRate);
+      const oldRoomTypeId = targetSlot ? targetSlot.roomTypeId : reservation.roomTypeId;
       const newRate = Number(targetRoom.roomType?.basePricePerNight ?? oldRate);
       let rateAdjustmentAmount = 0;
 
-      if (dto.adjustRate && targetRoom.roomTypeId !== reservation.roomTypeId && newRate !== oldRate) {
+      if (dto.adjustRate && targetRoom.roomTypeId !== oldRoomTypeId && newRate !== oldRate) {
         const diffPerNight = Number((newRate - oldRate).toFixed(2));
         const propDate = this.getPropertyDateStr(prop?.timezone);
         const startMs = new Date(Math.max(new Date(reservation.checkInDate).getTime(), new Date(propDate).getTime())).getTime();
@@ -1460,16 +1821,30 @@ export class PmsService {
           });
           folio.totalCharges = Number((Number(folio.totalCharges) + rateAdjustmentAmount).toFixed(2));
           reservation.totalAmount = Number((Number(reservation.totalAmount) + lodgingDelta).toFixed(2));
-          reservation.nightlyRate = newRate;
+          if (targetSlot) {
+            targetSlot.totalAmount = Number((Number(targetSlot.totalAmount) + lodgingDelta).toFixed(2));
+            targetSlot.nightlyRate = newRate;
+          } else {
+            reservation.nightlyRate = newRate;
+          }
         }
       }
 
-      reservation.roomId = targetRoom.id;
-      reservation.roomTypeId = targetRoom.roomTypeId;
+      if (targetSlot) {
+        targetSlot.roomId = targetRoom.id;
+        targetSlot.roomTypeId = targetRoom.roomTypeId;
+        await resRoomRepo.save(targetSlot);
+      }
+
+      const wasPrimary = !targetSlot || reservation.roomId === previousRoom?.id;
+      if (wasPrimary) {
+        reservation.roomId = targetRoom.id;
+        reservation.roomTypeId = targetRoom.roomTypeId;
+      }
       await resRepo.save(reservation);
 
       if (folio) {
-        folio.roomId = targetRoom.id;
+        if (wasPrimary) folio.roomId = targetRoom.id;
         this.syncFolioTotals(folio);
         await queryRunner.manager.getRepository(GuestFolio).save(folio);
       }
@@ -1535,9 +1910,10 @@ export class PmsService {
 
     try {
       const resRepo = queryRunner.manager.getRepository(Reservation);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
       const reservation = await resRepo.findOne({
         where: { id: reservationId, tenantId, propertyId },
-        relations: { roomType: true },
+        relations: { roomType: true, reservationRooms: { roomType: true } },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
       if (
@@ -1554,22 +1930,63 @@ export class PmsService {
           ? dto.checkOutTime
           : reservation.checkOutTime ?? undefined;
 
-      const schedule = this.resolveStayScheduleAndPricing({
-        checkInDate: reservation.checkInDate,
-        checkOutDate: dto.checkOutDate,
-        checkInTime: reservation.checkInTime ?? undefined,
-        checkOutTime: effectiveCheckOutTime,
-        customTotalAmount: dto.customTotalAmount,
-        basePricePerNight: Number(
-          reservation.stayType === StayType.OVERNIGHT
-            ? reservation.nightlyRate
-            : reservation.roomType?.basePricePerNight ?? reservation.nightlyRate,
-        ),
-        hourlyRate:
-          reservation.stayType === StayType.SHORT_STAY
-            ? Number(reservation.nightlyRate || reservation.roomType?.hourlyRate || 0) || null
-            : reservation.roomType?.hourlyRate ?? null,
-      });
+      const activeSlots = (reservation.reservationRooms || []).filter(
+        (rr) =>
+          rr.status !== ReservationStatus.CANCELLED &&
+          rr.status !== ReservationStatus.NO_SHOW,
+      );
+
+      let schedule: ReturnType<PmsService['resolveStayScheduleAndPricing']>;
+      if (activeSlots.length > 1 && (dto.customTotalAmount === undefined || dto.customTotalAmount === null || String(dto.customTotalAmount).trim() === '')) {
+        let sumTotal = 0;
+        let sumRate = 0;
+        let lastSchedule!: ReturnType<PmsService['resolveStayScheduleAndPricing']>;
+        for (const slot of activeSlots) {
+          const slotSched = this.resolveStayScheduleAndPricing({
+            checkInDate: reservation.checkInDate,
+            checkOutDate: dto.checkOutDate,
+            checkInTime: reservation.checkInTime ?? undefined,
+            checkOutTime: effectiveCheckOutTime,
+            basePricePerNight: Number(
+              reservation.stayType === StayType.OVERNIGHT
+                ? slot.nightlyRate
+                : slot.roomType?.basePricePerNight ?? slot.nightlyRate,
+            ),
+            hourlyRate:
+              reservation.stayType === StayType.SHORT_STAY
+                ? Number(slot.nightlyRate || slot.roomType?.hourlyRate || 0) || null
+                : slot.roomType?.hourlyRate ?? null,
+          });
+          slot.nightlyRate = slotSched.nightlyRate;
+          slot.totalAmount = slotSched.totalAmount;
+          await resRoomRepo.save(slot);
+          sumTotal += slotSched.totalAmount;
+          sumRate += slotSched.nightlyRate;
+          lastSchedule = slotSched;
+        }
+        schedule = {
+          ...lastSchedule,
+          nightlyRate: Number(sumRate.toFixed(2)),
+          totalAmount: Number(sumTotal.toFixed(2)),
+        };
+      } else {
+        schedule = this.resolveStayScheduleAndPricing({
+          checkInDate: reservation.checkInDate,
+          checkOutDate: dto.checkOutDate,
+          checkInTime: reservation.checkInTime ?? undefined,
+          checkOutTime: effectiveCheckOutTime,
+          customTotalAmount: dto.customTotalAmount,
+          basePricePerNight: Number(
+            reservation.stayType === StayType.OVERNIGHT
+              ? reservation.nightlyRate
+              : reservation.roomType?.basePricePerNight ?? reservation.nightlyRate,
+          ),
+          hourlyRate:
+            reservation.stayType === StayType.SHORT_STAY
+              ? Number(reservation.nightlyRate || reservation.roomType?.hourlyRate || 0) || null
+              : reservation.roomType?.hourlyRate ?? null,
+        });
+      }
 
       const oldNights = Number(reservation.nightsCount);
       const oldTotal = Number(reservation.totalAmount);
@@ -1715,8 +2132,10 @@ export class PmsService {
 
     try {
       const resRepo = queryRunner.manager.getRepository(Reservation);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
       const reservation = await resRepo.findOne({
         where: { id: reservationId, tenantId, propertyId },
+        relations: { reservationRooms: true },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
       if (reservation.status !== ReservationStatus.CONFIRMED) {
@@ -1728,15 +2147,23 @@ export class PmsService {
       reservation.status = targetStatus;
       await resRepo.save(reservation);
 
-      let releasedRoom: Room | null = null;
-      if (reservation.roomId) {
-        const roomRepo = queryRunner.manager.getRepository(Room);
+      const roomIdsToRelease = new Set<string>();
+      if (reservation.roomId) roomIdsToRelease.add(reservation.roomId);
+      for (const rr of reservation.reservationRooms || []) {
+        rr.status = targetStatus;
+        await resRoomRepo.save(rr);
+        if (rr.roomId) roomIdsToRelease.add(rr.roomId);
+      }
+
+      const releasedRooms: Room[] = [];
+      const roomRepo = queryRunner.manager.getRepository(Room);
+      for (const rid of roomIdsToRelease) {
         const room = await roomRepo.findOne({
-          where: { id: reservation.roomId, tenantId, propertyId },
+          where: { id: rid, tenantId, propertyId },
         });
         if (room && room.status === RoomStatus.RESERVED) {
           room.status = RoomStatus.AVAILABLE;
-          releasedRoom = await roomRepo.save(room);
+          releasedRooms.push(await roomRepo.save(room));
         }
       }
 
@@ -1755,9 +2182,11 @@ export class PmsService {
 
       await queryRunner.commitTransaction();
 
-      if (releasedRoom) {
+      if (releasedRooms.length > 0) {
         try {
-          this.eventsGateway.notifyRoomStatusUpdate(propertyId, releasedRoom);
+          for (const r of releasedRooms) {
+            this.eventsGateway.notifyRoomStatusUpdate(propertyId, r);
+          }
         } catch (err) {
           console.error('Failed to emit room release event:', err);
         }
@@ -1791,9 +2220,10 @@ export class PmsService {
 
     try {
       const resRepo = queryRunner.manager.getRepository(Reservation);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
       const reservation = await resRepo.findOne({
         where: { id: reservationId, tenantId, propertyId },
-        relations: { room: true },
+        relations: { room: true, reservationRooms: { room: true } },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
 
@@ -1833,10 +2263,34 @@ export class PmsService {
         await folioRepo.save(folio);
       }
 
-      // Release Room & Set to DIRTY
-      if (reservation.roomId) {
+      // Release ALL Rooms in this booking & mark DIRTY for Housekeeping
+      const roomsToDirty = new Set<string>();
+      const now = new Date();
+      if (reservation.reservationRooms && reservation.reservationRooms.length > 0) {
+        for (const rr of reservation.reservationRooms) {
+          if (rr.status === ReservationStatus.CHECKED_IN) {
+            rr.status = ReservationStatus.CHECKED_OUT;
+            rr.checkedOutAt = now;
+            await resRoomRepo.save(rr);
+            if (rr.roomId) roomsToDirty.add(rr.roomId);
+          } else if (rr.status === ReservationStatus.CONFIRMED) {
+            rr.status = ReservationStatus.CANCELLED;
+            await resRoomRepo.save(rr);
+            if (rr.roomId) {
+              await queryRunner.manager.getRepository(Room).update(
+                { id: rr.roomId, tenantId, propertyId, status: RoomStatus.RESERVED },
+                { status: RoomStatus.AVAILABLE },
+              );
+            }
+          }
+        }
+      } else if (reservation.roomId) {
+        roomsToDirty.add(reservation.roomId);
+      }
+
+      for (const rid of roomsToDirty) {
         await queryRunner.manager.getRepository(Room).update(
-          { id: reservation.roomId, tenantId, propertyId },
+          { id: rid, tenantId, propertyId },
           {
             status: RoomStatus.AVAILABLE,
             cleanlinessStatus: CleanlinessStatus.DIRTY,
@@ -1858,6 +2312,7 @@ export class PmsService {
         entityId: reservation.id,
         details: JSON.stringify({
           reservationNumber: reservation.reservationNumber,
+          roomsReleased: Array.from(roomsToDirty).length,
           room: reservation.room?.roomNumber,
         }),
       });
@@ -1865,9 +2320,9 @@ export class PmsService {
       await queryRunner.commitTransaction();
 
       try {
-        if (reservation.roomId) {
+        for (const rid of roomsToDirty) {
           this.eventsGateway.notifyRoomStatusUpdate(propertyId, {
-            id: reservation.roomId,
+            id: rid,
             status: RoomStatus.AVAILABLE,
             cleanlinessStatus: CleanlinessStatus.DIRTY,
           });
@@ -1880,6 +2335,149 @@ export class PmsService {
       }
 
       return { success: true, reservation };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  async checkOutRoom(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    reservationRoomId: string,
+    userId: string,
+  ) {
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const resRepo = queryRunner.manager.getRepository(Reservation);
+      const resRoomRepo = queryRunner.manager.getRepository(ReservationRoom);
+      const roomRepo = queryRunner.manager.getRepository(Room);
+      const folioRepo = queryRunner.manager.getRepository(GuestFolio);
+
+      const reservation = await resRepo.findOne({
+        where: { id: reservationId, tenantId, propertyId },
+        relations: { room: true, reservationRooms: { room: true } },
+      });
+      if (!reservation) throw new NotFoundException('Reservation not found');
+
+      const slots = reservation.reservationRooms || [];
+      const targetSlot = slots.find((s) => s.id === reservationRoomId);
+      if (!targetSlot) throw new NotFoundException('Room slot not found on this reservation');
+      if (targetSlot.status !== ReservationStatus.CHECKED_IN) {
+        throw new BadRequestException('Selected room is not currently checked in');
+      }
+
+      const otherActiveSlots = slots.filter(
+        (s) =>
+          s.id !== targetSlot.id &&
+          (s.status === ReservationStatus.CHECKED_IN ||
+            s.status === ReservationStatus.CONFIRMED),
+      );
+      const isLastRoom = otherActiveSlots.length === 0;
+
+      const folio = await folioRepo.findOne({
+        where: { reservationId: reservation.id, tenantId, propertyId },
+      });
+
+      if (isLastRoom && folio) {
+        const prop = await queryRunner.manager.getRepository(Property).findOne({
+          where: { id: propertyId, tenantId },
+        });
+        const currencyPrefix = this.formatCurrencyPrefix(prop?.currency);
+        if (Number(folio.balanceDue) > 0.05) {
+          throw new BadRequestException(
+            `Cannot check out the final room with outstanding folio balance of ${currencyPrefix} ${Number(
+              folio.balanceDue,
+            ).toFixed(2)}. Please settle folio first.`,
+          );
+        }
+        if (Number(folio.balanceDue) < -0.05) {
+          throw new BadRequestException(
+            `Guest has an unrefunded credit balance of ${currencyPrefix} ${Math.abs(
+              Number(folio.balanceDue),
+            ).toFixed(2)}. Please issue a refund before checking out the final room.`,
+          );
+        }
+        folio.status = FolioStatus.SETTLED;
+        await folioRepo.save(folio);
+      }
+
+      const releasedRoomId = targetSlot.roomId;
+      const releasedRoomNum = targetSlot.room?.roomNumber || '';
+
+      targetSlot.status = ReservationStatus.CHECKED_OUT;
+      targetSlot.checkedOutAt = new Date();
+      await resRoomRepo.save(targetSlot);
+
+      if (releasedRoomId) {
+        await roomRepo.update(
+          { id: releasedRoomId, tenantId, propertyId },
+          {
+            status: RoomStatus.AVAILABLE,
+            cleanlinessStatus: CleanlinessStatus.DIRTY,
+          },
+        );
+      }
+
+      if (isLastRoom) {
+        reservation.status = ReservationStatus.CHECKED_OUT;
+        await resRepo.save(reservation);
+      } else if (releasedRoomId && reservation.roomId === releasedRoomId) {
+        const nextActive = otherActiveSlots.find(
+          (s) => s.status === ReservationStatus.CHECKED_IN && s.roomId,
+        );
+        if (nextActive?.roomId) {
+          reservation.roomId = nextActive.roomId;
+          await resRepo.save(reservation);
+          if (folio) {
+            folio.roomId = nextActive.roomId;
+            await folioRepo.save(folio);
+          }
+        }
+      }
+
+      await queryRunner.manager.getRepository(AuditLog).save({
+        tenantId,
+        propertyId,
+        userId,
+        action: isLastRoom ? 'GUEST_CHECKED_OUT' : 'GUEST_ROOM_CHECKED_OUT',
+        entity: 'Reservation',
+        entityId: reservation.id,
+        details: JSON.stringify({
+          reservationNumber: reservation.reservationNumber,
+          room: releasedRoomNum,
+          remainingActiveRooms: otherActiveSlots.length,
+        }),
+      });
+
+      await queryRunner.commitTransaction();
+
+      try {
+        if (releasedRoomId) {
+          this.eventsGateway.notifyRoomStatusUpdate(propertyId, {
+            id: releasedRoomId,
+            status: RoomStatus.AVAILABLE,
+            cleanlinessStatus: CleanlinessStatus.DIRTY,
+          });
+        }
+        if (folio) {
+          this.eventsGateway.notifyFolioUpdate(propertyId, folio);
+        }
+      } catch (err) {
+        console.error('Failed to dispatch websocket events on individual room check-out:', err);
+      }
+
+      return { success: true, reservation, isLastRoom };
     } catch (err) {
       await queryRunner.rollbackTransaction();
       throw err;
@@ -1906,7 +2504,12 @@ export class PmsService {
       }),
       ds.getRepository(Reservation).find({
         where: { tenantId, propertyId },
-        relations: { guest: true, roomType: true, room: true },
+        relations: {
+          guest: true,
+          roomType: true,
+          room: true,
+          reservationRooms: { room: true, roomType: true },
+        },
         order: { createdAt: 'DESC' },
       }),
       ds.getRepository(GuestFolio).find({
@@ -2425,7 +3028,10 @@ export class PmsService {
       relations: {
         guest: true,
         room: true,
-        reservation: { roomType: true },
+        reservation: {
+          roomType: true,
+          reservationRooms: { room: true, roomType: true },
+        },
         items: true,
         payments: true,
       },

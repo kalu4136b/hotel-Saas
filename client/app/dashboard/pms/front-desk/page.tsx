@@ -42,6 +42,8 @@ import {
   formatStayDuration,
   formatStayWindow,
   formatTime12h,
+  getReservationRoomNumbers,
+  getReservationRoomsCount,
   getErrorMessage,
 } from './components/frontDeskUtils';
 
@@ -98,6 +100,9 @@ function FrontDeskContent() {
   const [checkInAdditionalIds, setCheckInAdditionalIds] = useState<
     AdditionalGuestIdEntry[]
   >([]);
+  const [checkInRoomAssignments, setCheckInRoomAssignments] = useState<
+    Record<string, string>
+  >({});
   const [checkInForm, setCheckInForm] = useState({
     roomId: '',
     passportOrId: '',
@@ -119,6 +124,7 @@ function FrontDeskContent() {
 
   // Room Move Modal State
   const [moveRoomModalRes, setMoveRoomModalRes] = useState<FrontDeskReservation | null>(null);
+  const [moveRoomSlotId, setMoveRoomSlotId] = useState<string | undefined>(undefined);
   const [moveRoomForm, setMoveRoomForm] = useState({
     targetRoomId: '',
     reason: '',
@@ -177,8 +183,16 @@ function FrontDeskContent() {
 
   const openCheckInModal = useCallback((reservation: FrontDeskReservation) => {
     setSelectedResForCheckIn(reservation);
+    const pendingSlots = (reservation.reservationRooms || []).filter(
+      (rr) => rr.status === 'CONFIRMED',
+    );
+    const initialAssignments: Record<string, string> = {};
+    for (const slot of pendingSlots) {
+      initialAssignments[slot.id] = slot.roomId || '';
+    }
+    setCheckInRoomAssignments(initialAssignments);
     setCheckInForm({
-      roomId: reservation.roomId || '',
+      roomId: reservation.roomId || pendingSlots[0]?.roomId || '',
       passportOrId: reservation.guest?.passportOrId || '',
       nationality: reservation.guest?.nationality || '',
       phone: reservation.guest?.phone || '',
@@ -284,7 +298,32 @@ function FrontDeskContent() {
 
   const handleExecuteCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedResForCheckIn || !checkInForm.roomId) {
+    if (!selectedResForCheckIn) return;
+
+    const pendingSlots = (selectedResForCheckIn.reservationRooms || []).filter(
+      (rr) => rr.status === 'CONFIRMED',
+    );
+    const isMultiSlotCheckIn = pendingSlots.length > 1 || (selectedResForCheckIn.reservationRooms || []).length > 1;
+
+    let roomAssignments: Array<{ reservationRoomId: string; roomId: string }> | undefined;
+    if (isMultiSlotCheckIn && pendingSlots.length > 0) {
+      roomAssignments = pendingSlots
+        .map((slot) => ({
+          reservationRoomId: slot.id,
+          roomId: checkInRoomAssignments[slot.id] || '',
+        }))
+        .filter((a) => Boolean(a.roomId));
+
+      if (roomAssignments.length === 0) {
+        showToast('error', 'Please assign a clean available room to at least one room in this group.');
+        return;
+      }
+      const uniqueIds = new Set(roomAssignments.map((a) => a.roomId));
+      if (uniqueIds.size !== roomAssignments.length) {
+        showToast('error', 'The same physical room cannot be assigned to two rooms.');
+        return;
+      }
+    } else if (!checkInForm.roomId) {
       showToast('error', 'Please select a clean available room for check-in.');
       return;
     }
@@ -303,15 +342,20 @@ function FrontDeskContent() {
         }))
         .filter((item) => item.idNumber.length > 0);
 
-      await pmsApi.checkIn(selectedResForCheckIn.id, checkInForm.roomId, {
-        passportOrId: checkInForm.passportOrId,
-        nationality: isSimplifiedGuestMode ? undefined : checkInForm.nationality,
-        phone: checkInForm.phone,
-        email: checkInForm.email,
-        homeAddress: checkInForm.homeAddress.trim() || undefined,
-        specialRequests: checkInForm.specialRequests,
-        additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
-      });
+      await pmsApi.checkIn(
+        selectedResForCheckIn.id,
+        roomAssignments ? roomAssignments[0].roomId : checkInForm.roomId,
+        {
+          passportOrId: checkInForm.passportOrId,
+          nationality: isSimplifiedGuestMode ? undefined : checkInForm.nationality,
+          phone: checkInForm.phone,
+          email: checkInForm.email,
+          homeAddress: checkInForm.homeAddress.trim() || undefined,
+          specialRequests: checkInForm.specialRequests,
+          additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
+          roomAssignments,
+        },
+      );
       setCheckInModalOpen(false);
       await fetchOverview();
       showToast(
@@ -326,8 +370,9 @@ function FrontDeskContent() {
     }
   };
 
-  const handleOpenMoveRoom = (reservation: FrontDeskReservation) => {
+  const handleOpenMoveRoom = (reservation: FrontDeskReservation, reservationRoomId?: string) => {
     setMoveRoomModalRes(reservation);
+    setMoveRoomSlotId(reservationRoomId);
     setMoveRoomForm({ targetRoomId: '', reason: '', adjustRate: true });
   };
 
@@ -336,9 +381,13 @@ function FrontDeskContent() {
     if (!moveRoomModalRes || !moveRoomForm.targetRoomId) return;
     setMovingRoom(true);
     try {
-      await pmsApi.moveRoom(moveRoomModalRes.id, moveRoomForm);
+      await pmsApi.moveRoom(moveRoomModalRes.id, {
+        ...moveRoomForm,
+        reservationRoomId: moveRoomSlotId,
+      });
       const movedId = moveRoomModalRes.id;
       setMoveRoomModalRes(null);
+      setMoveRoomSlotId(undefined);
       await fetchOverview();
       if (folioModalOpen && activeFolioResIdRef.current === movedId) {
         await refreshActiveFolio(movedId);
@@ -812,12 +861,46 @@ function FrontDeskContent() {
                       return (
                         <tr key={res.id} className="hover:bg-[#F8FAFC] transition">
                           <td className="px-5 py-3.5">
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#ECFDF5] text-[#00C48C] font-mono font-bold text-xs border border-[#A7F3D0]">
-                              #{res.room?.roomNumber || '—'}
-                            </span>
-                            <div className="text-[10px] text-[#64748B] mt-1">
-                              {res.roomType?.name}
-                            </div>
+                            {(() => {
+                              const roomNums = getReservationRoomNumbers(res);
+                              const roomsCount = getReservationRoomsCount(res);
+                              return (
+                                <>
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {roomNums.length > 0 ? (
+                                      roomNums.map((num) => (
+                                        <span
+                                          key={num}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#ECFDF5] text-[#00C48C] font-mono font-bold text-xs border border-[#A7F3D0]"
+                                        >
+                                          #{num}
+                                        </span>
+                                      ))
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#ECFDF5] text-[#00C48C] font-mono font-bold text-xs border border-[#A7F3D0]">
+                                        #—
+                                      </span>
+                                    )}
+                                    {roomsCount > 1 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 text-[9.5px] font-bold">
+                                        {roomsCount} ROOMS
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-[#64748B] mt-1">
+                                    {roomsCount > 1 && res.reservationRooms
+                                      ? Array.from(
+                                          new Set(
+                                            res.reservationRooms
+                                              .map((rr) => rr.roomType?.name)
+                                              .filter(Boolean),
+                                          ),
+                                        ).join(' + ') || res.roomType?.name
+                                      : res.roomType?.name}
+                                  </div>
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="px-5 py-3.5">
                             <div className="font-bold text-[#0F172A] flex items-center gap-1.5">
@@ -975,14 +1058,37 @@ function FrontDeskContent() {
                             </div>
                           </td>
                           <td className="px-5 py-3.5">
-                            <div className="font-semibold text-[#0F172A]">
-                              {res.roomType?.name}
-                            </div>
-                            {res.room && (
-                              <div className="text-[10px] text-[#00C48C] font-mono">
-                                Pre-assigned #{res.room.roomNumber} ({res.room.cleanlinessStatus})
-                              </div>
-                            )}
+                            {(() => {
+                              const roomNums = getReservationRoomNumbers(res);
+                              const roomsCount = getReservationRoomsCount(res);
+                              return (
+                                <>
+                                  <div className="font-semibold text-[#0F172A] flex items-center gap-1.5 flex-wrap">
+                                    <span>
+                                      {roomsCount > 1 && res.reservationRooms
+                                        ? Array.from(
+                                            new Set(
+                                              res.reservationRooms
+                                                .map((rr) => rr.roomType?.name)
+                                                .filter(Boolean),
+                                            ),
+                                          ).join(' + ') || res.roomType?.name
+                                        : res.roomType?.name}
+                                    </span>
+                                    {roomsCount > 1 && (
+                                      <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 text-[9.5px] font-bold">
+                                        {roomsCount} ROOMS
+                                      </span>
+                                    )}
+                                  </div>
+                                  {roomNums.length > 0 && (
+                                    <div className="text-[10px] text-[#00C48C] font-mono">
+                                      Pre-assigned {roomNums.map((n) => `#${n}`).join(', ')}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="px-5 py-3.5 text-right font-mono font-bold text-[#00C48C]">
                             {formatMoney(res.depositPaid || 0, currency)}
@@ -1055,7 +1161,12 @@ function FrontDeskContent() {
                       return (
                         <tr key={res.id} className="hover:bg-[#F8FAFC] transition">
                           <td className="px-5 py-3.5 font-mono font-bold text-[#0F172A]">
-                            #{res.room?.roomNumber || '—'}
+                            {(() => {
+                              const roomNums = getReservationRoomNumbers(res);
+                              return roomNums.length > 0
+                                ? roomNums.map((n) => `#${n}`).join(', ')
+                                : `#${res.room?.roomNumber || '—'}`;
+                            })()}
                           </td>
                           <td className="px-5 py-3.5">
                             <div className="font-bold text-[#0F172A]">{res.guest?.fullName}</div>
@@ -1159,7 +1270,23 @@ function FrontDeskContent() {
                           <div className="text-[10.5px] text-[#64748B]">{res.source}</div>
                         </td>
                         <td className="px-5 py-3.5">
-                          {res.room ? `#${res.room.roomNumber}` : '—'} · {res.roomType?.name}
+                          {(() => {
+                            const roomNums = getReservationRoomNumbers(res);
+                            const roomsCount = getReservationRoomsCount(res);
+                            return (
+                              <>
+                                {roomNums.length > 0
+                                  ? roomNums.map((n) => `#${n}`).join(', ')
+                                  : '—'}{' '}
+                                · {res.roomType?.name}
+                                {roomsCount > 1 && (
+                                  <span className="ml-1.5 px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 text-[9.5px] font-bold">
+                                    {roomsCount} ROOMS
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="px-5 py-3.5 font-mono text-[11px]">
                           <div>{formatStayWindow(res)}</div>
@@ -1289,55 +1416,145 @@ function FrontDeskContent() {
             </div>
 
             <form onSubmit={handleExecuteCheckIn} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">
-                  Select Physical Room *
-                </label>
-                <select
-                  required
-                  value={checkInForm.roomId}
-                  onChange={(e) => setCheckInForm({ ...checkInForm, roomId: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold focus:outline-none focus:border-[#00C48C]"
-                >
-                  <option value="">-- Choose Clean Available Room --</option>
-                  {readyMatchingRooms.length > 0 && (
-                    <optgroup label={`Booked Tier (${selectedResForCheckIn.roomType?.name || ''})`}>
-                      {readyMatchingRooms.map((room) => (
-                        <option key={room.id} value={room.id}>
-                          Room #{room.roomNumber} · Floor {room.floor} · [{room.cleanlinessStatus}]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {readyOtherTierRooms.length > 0 && (
-                    <optgroup label="Other Available Room Tiers">
-                      {readyOtherTierRooms.map((room) => (
-                        <option key={room.id} value={room.id}>
-                          Room #{room.roomNumber} ({room.roomType?.name}) · Floor {room.floor} · [
-                          {room.cleanlinessStatus}]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {dirtyAvailableRooms.length > 0 && (
-                    <optgroup label="Needs Housekeeping First (Blocked)">
-                      {dirtyAvailableRooms.map((room) => (
-                        <option key={room.id} value={room.id} disabled>
-                          Room #{room.roomNumber} ({room.roomType?.name}) — [{room.cleanlinessStatus}]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-                {readyMatchingRooms.length === 0 && readyOtherTierRooms.length === 0 && (
-                  <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 shrink-0 text-amber-600" />
-                    <span>
-                      No CLEAN or INSPECTED rooms are currently available. Please mark a room CLEAN in Housekeeping first.
-                    </span>
+              {(() => {
+                const pendingSlots = (selectedResForCheckIn.reservationRooms || []).filter(
+                  (rr) => rr.status === 'CONFIRMED',
+                );
+                const isGroupCheckIn =
+                  pendingSlots.length > 1 ||
+                  (selectedResForCheckIn.reservationRooms || []).length > 1;
+
+                if (isGroupCheckIn && pendingSlots.length > 0) {
+                  return (
+                    <div className="p-3 rounded-xl bg-purple-50/50 border border-purple-200 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-purple-900">
+                          Assign Clean Rooms ({pendingSlots.length} Pending)
+                        </span>
+                        <span className="text-[10px] text-purple-700 font-semibold">
+                          Leave blank to check in later
+                        </span>
+                      </div>
+                      {pendingSlots.map((slot, idx) => {
+                        const pickedElsewhere = new Set(
+                          Object.entries(checkInRoomAssignments)
+                            .filter(([slotId, rid]) => slotId !== slot.id && Boolean(rid))
+                            .map(([, rid]) => rid),
+                        );
+                        const readyForSlot = availableRooms.filter(
+                          (r) =>
+                            (r.status === 'AVAILABLE' || r.id === slot.roomId) &&
+                            (r.cleanlinessStatus === 'CLEAN' || r.cleanlinessStatus === 'INSPECTED') &&
+                            !pickedElsewhere.has(r.id),
+                        );
+                        const matchingTier = readyForSlot.filter(
+                          (r) => r.roomTypeId === slot.roomTypeId,
+                        );
+                        const otherTier = readyForSlot.filter(
+                          (r) => r.roomTypeId !== slot.roomTypeId,
+                        );
+                        return (
+                          <div
+                            key={slot.id}
+                            className="p-2.5 rounded-xl bg-white border border-purple-200/80 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-bold text-[#0F172A]">
+                                Room {idx + 1} · {slot.roomType?.name || 'Standard'}
+                              </span>
+                              <span className="font-mono text-[#64748B]">
+                                {formatMoney(slot.totalAmount, currency)}
+                              </span>
+                            </div>
+                            <select
+                              value={checkInRoomAssignments[slot.id] || ''}
+                              onChange={(e) =>
+                                setCheckInRoomAssignments((prev) => ({
+                                  ...prev,
+                                  [slot.id]: e.target.value,
+                                }))
+                              }
+                              className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold focus:outline-none focus:border-[#00C48C]"
+                            >
+                              <option value="">-- Skip for now / Assign Clean Room --</option>
+                              {matchingTier.length > 0 && (
+                                <optgroup label={`Booked Tier (${slot.roomType?.name || ''})`}>
+                                  {matchingTier.map((room) => (
+                                    <option key={room.id} value={room.id}>
+                                      Room #{room.roomNumber} · Floor {room.floor} · [{room.cleanlinessStatus}]
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {otherTier.length > 0 && (
+                                <optgroup label="Other Available Room Tiers">
+                                  {otherTier.map((room) => (
+                                    <option key={room.id} value={room.id}>
+                                      Room #{room.roomNumber} ({room.roomType?.name}) · Floor {room.floor} · [{room.cleanlinessStatus}]
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1">
+                      Select Physical Room *
+                    </label>
+                    <select
+                      required
+                      value={checkInForm.roomId}
+                      onChange={(e) => setCheckInForm({ ...checkInForm, roomId: e.target.value })}
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold focus:outline-none focus:border-[#00C48C]"
+                    >
+                      <option value="">-- Choose Clean Available Room --</option>
+                      {readyMatchingRooms.length > 0 && (
+                        <optgroup label={`Booked Tier (${selectedResForCheckIn.roomType?.name || ''})`}>
+                          {readyMatchingRooms.map((room) => (
+                            <option key={room.id} value={room.id}>
+                              Room #{room.roomNumber} · Floor {room.floor} · [{room.cleanlinessStatus}]
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {readyOtherTierRooms.length > 0 && (
+                        <optgroup label="Other Available Room Tiers">
+                          {readyOtherTierRooms.map((room) => (
+                            <option key={room.id} value={room.id}>
+                              Room #{room.roomNumber} ({room.roomType?.name}) · Floor {room.floor} · [
+                              {room.cleanlinessStatus}]
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {dirtyAvailableRooms.length > 0 && (
+                        <optgroup label="Needs Housekeeping First (Blocked)">
+                          {dirtyAvailableRooms.map((room) => (
+                            <option key={room.id} value={room.id} disabled>
+                              Room #{room.roomNumber} ({room.roomType?.name}) — [{room.cleanlinessStatus}]
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    {readyMatchingRooms.length === 0 && readyOtherTierRooms.length === 0 && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 shrink-0 text-amber-600" />
+                        <span>
+                          No CLEAN or INSPECTED rooms are currently available. Please mark a room CLEAN in Housekeeping first.
+                        </span>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               {isSimplifiedGuestMode ? (
                 <AdditionalGuestIdsSection
@@ -1682,7 +1899,8 @@ function FrontDeskContent() {
         onClose={handleCloseFolioModal}
         onRefreshFolio={refreshActiveFolio}
         onReloadOverview={fetchOverview}
-        onOpenMoveRoom={(res) => handleOpenMoveRoom(res)}
+        onOpenMoveRoom={(res, slotId) => handleOpenMoveRoom(res, slotId)}
+        onOpenCheckIn={(res) => openCheckInModal(res)}
         onOpenAdjustDates={(res) => handleOpenAdjustDates(res)}
         onFeedback={showToast}
       />
