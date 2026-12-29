@@ -12,6 +12,7 @@ import { OrderItem } from './order-item.entity';
 export enum OrderType {
   DINE_IN = 'DINE_IN',
   TAKEAWAY = 'TAKEAWAY',
+  ROOM_SERVICE = 'ROOM_SERVICE',
 }
 
 export enum OrderStatus {
@@ -57,6 +58,13 @@ export class Order {
 
   @Column({ type: 'varchar', length: 50, nullable: true })
   tableNumber: string;
+
+  @Index()
+  @Column({ name: 'room_id', type: 'varchar', length: 36, nullable: true })
+  roomId: string | null;
+
+  @Column({ name: 'room_number', type: 'varchar', length: 50, nullable: true })
+  roomNumber: string | null;
 
   @Index()
   @Column({ type: 'varchar', length: 36 })

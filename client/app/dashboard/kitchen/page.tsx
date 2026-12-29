@@ -353,9 +353,22 @@ export default function KitchenDisplayPage() {
                         </span>
                       )}
                     </div>
-                    <h3 className="text-sm font-extrabold truncate mt-0.5">
-                      {kot.tableNumber || 'Takeaway'}
-                    </h3>
+                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                      <h3 className="text-sm font-extrabold truncate">
+                        {kot.tableNumber || 'Takeaway'}
+                      </h3>
+                      {String(kot.tableNumber || '').startsWith('Room #') && (
+                        <span
+                          className={`text-[9.5px] font-extrabold px-1.5 py-0.5 rounded uppercase tracking-wider ${
+                            isPreparing || isReady
+                              ? 'bg-white/25 text-white'
+                              : 'bg-blue-100 text-blue-800 border border-blue-200'
+                          }`}
+                        >
+                          Room Service
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <span className={`text-[10.5px] font-bold px-2.5 py-0.5 rounded-full border shadow-2xs ${statusPill}`}>

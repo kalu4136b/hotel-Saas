@@ -393,6 +393,10 @@ export const posApi = {
     return apiRequest(`/api/pos/products${query}`, { method: 'GET' });
   },
 
+  async getOccupiedRooms() {
+    return apiRequest('/api/pos/occupied-rooms', { method: 'GET' });
+  },
+
   async createProduct(data: {
     name: string;
     sku?: string;
@@ -476,8 +480,9 @@ export const posApi = {
   },
 
   async createOrder(data: {
-    orderType: 'DINE_IN' | 'TAKEAWAY';
+    orderType: 'DINE_IN' | 'TAKEAWAY' | 'ROOM_SERVICE';
     tableId?: string;
+    roomId?: string;
     customerName?: string;
     guestCount?: number;
     notes?: string;
@@ -923,6 +928,21 @@ export const pmsApi = {
     },
   ) {
     return apiRequest(`/api/pms/folios/${reservationId}/charges`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async postFolioPosCharge(
+    reservationId: string,
+    data: {
+      items: Array<{ productId: string; quantity: number; notes?: string }>;
+      roomId?: string;
+      sendToKitchen?: boolean;
+      notes?: string;
+    },
+  ) {
+    return apiRequest(`/api/pms/folios/${reservationId}/pos-charge`, {
       method: 'POST',
       body: JSON.stringify(data),
     });

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PmsService } from './pms.service';
 import { PmsController } from './pms.controller';
+import { PosModule } from '../pos/pos.module';
 import {
   RoomType,
   Room,
@@ -28,6 +29,7 @@ import {
       AuditLog,
       Property,
     ]),
+    PosModule,
   ],
   controllers: [PmsController],
   providers: [PmsService],

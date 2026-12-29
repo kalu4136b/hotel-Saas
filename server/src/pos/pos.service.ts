@@ -420,10 +420,81 @@ export class PosService {
     return { ...order, bill: bill || null };
   }
 
+  private formatOrderItemsSummary(
+    items: Array<{ productName: string; quantity: number }>,
+  ): string {
+    if (!Array.isArray(items) || items.length === 0) return '';
+    return items.map((i) => `${Number(i.quantity)}× ${i.productName}`).join(', ');
+  }
+
+  async getOccupiedRooms(rawTenantId: string, rawPropertyId: string) {
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    const reservations = await ds.getRepository(Reservation).find({
+      where: {
+        tenantId,
+        propertyId,
+        status: ReservationStatus.CHECKED_IN,
+      },
+      relations: {
+        guest: true,
+        room: true,
+        roomType: true,
+        reservationRooms: { room: true, roomType: true },
+      },
+      order: { createdAt: 'DESC' },
+    });
+
+    const result: Array<{
+      roomId: string;
+      roomNumber: string;
+      roomTypeName: string;
+      reservationId: string;
+      reservationNumber: string;
+      guestName: string;
+      roomsCount: number;
+    }> = [];
+
+    for (const res of reservations) {
+      const checkedInSlots = (res.reservationRooms || []).filter(
+        (rr) => rr.status === ReservationStatus.CHECKED_IN && rr.roomId,
+      );
+      if (checkedInSlots.length > 0) {
+        const roomsCount = res.reservationRooms.length;
+        for (const slot of checkedInSlots) {
+          result.push({
+            roomId: slot.roomId!,
+            roomNumber: slot.room?.roomNumber || 'N/A',
+            roomTypeName: slot.roomType?.name || res.roomType?.name || 'Standard',
+            reservationId: res.id,
+            reservationNumber: res.reservationNumber,
+            guestName: res.guest?.fullName || 'Guest',
+            roomsCount,
+          });
+        }
+      } else if (res.roomId) {
+        result.push({
+          roomId: res.roomId,
+          roomNumber: res.room?.roomNumber || 'N/A',
+          roomTypeName: res.roomType?.name || 'Standard',
+          reservationId: res.id,
+          reservationNumber: res.reservationNumber,
+          guestName: res.guest?.fullName || 'Guest',
+          roomsCount: 1,
+        });
+      }
+    }
+
+    return result.sort((a, b) => a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }));
+  }
+
   async createOrder(
     dto: {
       orderType: OrderType;
       tableId?: string;
+      roomId?: string;
       customerName?: string;
       guestCount?: number;
       notes?: string;
@@ -454,8 +525,12 @@ export class PosService {
       const taxRate = Number(property?.defaultTaxRate ?? 10.0);
       const serviceRate = Number(property?.serviceChargeRate ?? 0.0);
 
-      // 2. Resolve Table if Dine-in
+      // 2. Resolve Table if Dine-in, or Occupied Room if Room Service
       let tableNumber: string | undefined = undefined;
+      let resolvedRoomId: string | null = null;
+      let resolvedRoomNumber: string | null = null;
+      let resolvedCustomerName = dto.customerName?.trim() || undefined;
+
       if (dto.orderType === OrderType.DINE_IN && dto.tableId) {
         const table = await queryRunner.manager.findOne(DiningTable, {
           where: { id: dto.tableId, tenantId, propertyId },
@@ -465,6 +540,49 @@ export class PosService {
           throw new BadRequestException(`Table ${table.tableNumber} is currently occupied`);
         }
         tableNumber = table.tableNumber;
+      } else if (dto.orderType === OrderType.ROOM_SERVICE) {
+        if (!dto.roomId) {
+          throw new BadRequestException('Please select an occupied guest room for Room Service');
+        }
+        const resRoom = await queryRunner.manager.findOne(ReservationRoom, {
+          where: {
+            tenantId,
+            propertyId,
+            roomId: dto.roomId,
+            status: ReservationStatus.CHECKED_IN,
+          },
+          relations: { reservation: { guest: true }, room: true },
+        });
+        if (resRoom?.reservation) {
+          resolvedRoomId = resRoom.roomId;
+          resolvedRoomNumber = resRoom.room?.roomNumber || null;
+          if (!resolvedCustomerName && resRoom.reservation.guest?.fullName) {
+            resolvedCustomerName = resRoom.reservation.guest.fullName;
+          }
+        } else {
+          const legacyRes = await queryRunner.manager.findOne(Reservation, {
+            where: {
+              tenantId,
+              propertyId,
+              roomId: dto.roomId,
+              status: ReservationStatus.CHECKED_IN,
+            },
+            relations: { guest: true, room: true },
+          });
+          if (!legacyRes) {
+            throw new BadRequestException(
+              'No active checked-in guest found in the selected room.',
+            );
+          }
+          resolvedRoomId = legacyRes.roomId;
+          resolvedRoomNumber = legacyRes.room?.roomNumber || null;
+          if (!resolvedCustomerName && legacyRes.guest?.fullName) {
+            resolvedCustomerName = legacyRes.guest.fullName;
+          }
+        }
+        if (resolvedRoomNumber) {
+          tableNumber = `Room #${resolvedRoomNumber}`;
+        }
       }
 
       // 3. Resolve shift if active
@@ -525,12 +643,14 @@ export class PosService {
         tenantId,
         propertyId,
         shiftId: activeShift ? activeShift.id : undefined,
-        tableId: dto.tableId || undefined,
+        tableId: dto.orderType === OrderType.DINE_IN ? dto.tableId || undefined : undefined,
         tableNumber,
+        roomId: resolvedRoomId,
+        roomNumber: resolvedRoomNumber,
         createdByUserId: userId,
         orderType: dto.orderType,
         status: OrderStatus.OPEN,
-        customerName: dto.customerName || undefined,
+        customerName: resolvedCustomerName,
         guestCount: dto.guestCount || 1,
         subtotal,
         discountAmount: 0,
@@ -611,8 +731,10 @@ export class PosService {
         tenantId,
         propertyId,
         orderId: order.id,
-        tableNumber:
-          order.tableNumber || (order.orderType === OrderType.TAKEAWAY ? 'Takeaway' : 'Walk-in'),
+        tableNumber: order.roomNumber
+          ? `Room #${order.roomNumber}`
+          : order.tableNumber ||
+            (order.orderType === OrderType.TAKEAWAY ? 'Takeaway' : 'Walk-in'),
         status: KOTStatus.PENDING,
         notes: order.notes || undefined,
       });
@@ -875,8 +997,9 @@ export class PosService {
       let transactionRef = dto.transactionRef;
 
       // Handle Charge to Room Folio
+      const effectiveRoomId = dto.roomId || order.roomId || undefined;
       if (dto.paymentMethod === PaymentMethod.ROOM_CHARGE) {
-        if (!dto.roomId) {
+        if (!effectiveRoomId) {
           throw new BadRequestException(
             'Please select an active guest room to charge this order to.',
           );
@@ -889,7 +1012,7 @@ export class PosService {
           where: {
             tenantId,
             propertyId,
-            roomId: dto.roomId,
+            roomId: effectiveRoomId,
             status: ReservationStatus.CHECKED_IN,
           },
           relations: { reservation: { guest: true, room: true }, room: true },
@@ -902,7 +1025,7 @@ export class PosService {
             where: {
               tenantId,
               propertyId,
-              roomId: dto.roomId,
+              roomId: effectiveRoomId,
               status: ReservationStatus.CHECKED_IN,
             },
             relations: { guest: true, room: true },
@@ -922,18 +1045,30 @@ export class PosService {
 
         if (!folio) {
           throw new BadRequestException(
-            `No active folio exists for Room ${chargedRoomNumber || dto.roomId}.`,
+            `No active folio exists for Room ${chargedRoomNumber || effectiveRoomId}.`,
           );
         }
 
-        // Post charge to folio items
+        // Post itemized charge to folio items
         const roomTag = chargedRoomNumber ? `Room #${chargedRoomNumber} · ` : '';
+        const itemsSummary = this.formatOrderItemsSummary(order.items || []);
+        const originLabel =
+          order.orderType === OrderType.ROOM_SERVICE
+            ? 'Room Service'
+            : order.tableNumber
+            ? `Table ${order.tableNumber}`
+            : 'Restaurant';
+        const description = itemsSummary
+          ? `${roomTag}${originLabel} #${order.orderNumber} (${itemsSummary})`.slice(0, 255)
+          : `${roomTag}${originLabel} #${order.orderNumber}`.slice(0, 255);
+
         const folioItem = queryRunner.manager.create(FolioItem, {
           folioId: folio.id,
-          chargeType: FolioChargeType.RESTAURANT_POS,
-          description: `${roomTag}Restaurant Order #${order.orderNumber} (${
-            order.tableNumber ? 'Table ' + order.tableNumber : 'Takeaway'
-          })`,
+          chargeType:
+            order.orderType === OrderType.ROOM_SERVICE
+              ? FolioChargeType.ROOM_SERVICE
+              : FolioChargeType.RESTAURANT_POS,
+          description,
           amount: totalDue,
           referenceId: order.orderNumber,
         });
@@ -948,7 +1083,7 @@ export class PosService {
         await queryRunner.manager.save(folio);
 
         transactionRef = `Folio #${folio.id.substring(0, 8).toUpperCase()} - Room ${
-          reservation.room?.roomNumber || ''
+          chargedRoomNumber || reservation.room?.roomNumber || ''
         } (${reservation.guest?.fullName || 'Guest'})`;
       }
 
@@ -967,7 +1102,7 @@ export class PosService {
         changeGiven,
         cardLast4: dto.cardLast4 || undefined,
         transactionRef,
-        roomId: dto.roomId || undefined,
+        roomId: effectiveRoomId,
         processedByUserId: userId,
         status: PaymentStatus.COMPLETED,
       });
@@ -1014,7 +1149,7 @@ export class PosService {
           this.eventsGateway.notifyFolioUpdate(propertyId, {
             orderNumber: order.orderNumber,
             amount: totalDue,
-            roomId: dto.roomId,
+            roomId: effectiveRoomId,
           });
         } catch (err) {
           console.error('Failed to dispatch websocket event for folio charge:', err);
@@ -1025,6 +1160,327 @@ export class PosService {
         payment: savedPayment,
         order,
         bill,
+      };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  // ================= UNIFIED ROOM SERVICE POS ORDER FROM GUEST FOLIO =================
+  async createRoomServiceFolioCharge(
+    reservationId: string,
+    dto: {
+      items: Array<{ productId: string; quantity: number; notes?: string }>;
+      roomId?: string;
+      sendToKitchen?: boolean;
+      notes?: string;
+    },
+    userId: string,
+    rawTenantId: string,
+    rawPropertyId: string,
+  ) {
+    if (!dto.items || dto.items.length === 0) {
+      throw new BadRequestException('Please select at least one menu item to post to the folio');
+    }
+
+    const { ds, tenantId, propertyId } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+
+    const queryRunner = ds.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const reservation = await queryRunner.manager.findOne(Reservation, {
+        where: { id: reservationId, tenantId, propertyId },
+        relations: {
+          guest: true,
+          room: true,
+          reservationRooms: { room: true },
+        },
+      });
+      if (!reservation) throw new NotFoundException('Reservation not found');
+      if (reservation.status !== ReservationStatus.CHECKED_IN) {
+        throw new BadRequestException(
+          'Room-service POS items can only be posted to checked-in stays',
+        );
+      }
+
+      const folio = await queryRunner.manager.findOne(GuestFolio, {
+        where: { reservationId: reservation.id, tenantId, propertyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!folio) throw new NotFoundException('Guest folio not found');
+
+      // Resolve target room (supports multi-room group stays)
+      let targetRoomId: string | null = null;
+      let targetRoomNumber: string | null = null;
+      const checkedInSlots = (reservation.reservationRooms || []).filter(
+        (rr) => rr.status === ReservationStatus.CHECKED_IN && rr.roomId,
+      );
+      if (dto.roomId) {
+        const matchedSlot = checkedInSlots.find((s) => s.roomId === dto.roomId);
+        if (matchedSlot) {
+          targetRoomId = matchedSlot.roomId;
+          targetRoomNumber = matchedSlot.room?.roomNumber || null;
+        } else if (reservation.roomId === dto.roomId) {
+          targetRoomId = reservation.roomId;
+          targetRoomNumber = reservation.room?.roomNumber || null;
+        } else {
+          throw new BadRequestException('Selected room does not belong to this checked-in stay');
+        }
+      } else if (checkedInSlots.length > 0) {
+        targetRoomId = checkedInSlots[0].roomId;
+        targetRoomNumber = checkedInSlots[0].room?.roomNumber || null;
+      } else {
+        targetRoomId = reservation.roomId || null;
+        targetRoomNumber = reservation.room?.roomNumber || null;
+      }
+
+      const property = await queryRunner.manager.findOne(Property, {
+        where: { id: propertyId, tenantId },
+      });
+      const taxRate = Number(property?.defaultTaxRate ?? 10.0);
+      const serviceRate = Number(property?.serviceChargeRate ?? 0.0);
+
+      // Optional shift link (not required for Front Desk folio orders)
+      const activeShift = await queryRunner.manager.findOne(POSShift, {
+        where: { userId, tenantId, status: ShiftStatus.OPEN },
+      });
+
+      const productIds = Array.from(new Set(dto.items.map((i) => i.productId)));
+      const products = await queryRunner.manager.find(Product, {
+        where: productIds.map((id) => ({ id, tenantId, propertyId, isActive: true })),
+      });
+      const productMap = new Map(products.map((p) => [p.id, p]));
+
+      let subtotal = 0;
+      const orderItemsToSave: OrderItem[] = [];
+      for (const itemInput of dto.items) {
+        const prod = productMap.get(itemInput.productId);
+        if (!prod) {
+          throw new BadRequestException(
+            `Menu item ${itemInput.productId} not found or inactive`,
+          );
+        }
+        const qty = Math.max(1, Math.floor(Number(itemInput.quantity) || 1));
+        const unitPrice = Number(prod.price);
+        const lineSubtotal = Number((unitPrice * qty).toFixed(2));
+        subtotal += lineSubtotal;
+
+        orderItemsToSave.push(
+          queryRunner.manager.create(OrderItem, {
+            productId: prod.id,
+            productName: prod.name,
+            unitPrice,
+            quantity: qty,
+            subtotal: lineSubtotal,
+            discountAmount: 0,
+            totalAmount: lineSubtotal,
+            notes: itemInput.notes?.trim() || undefined,
+            status:
+              dto.sendToKitchen === false
+                ? OrderItemStatus.SERVED
+                : OrderItemStatus.SENT_TO_KITCHEN,
+          }),
+        );
+      }
+
+      subtotal = Number(subtotal.toFixed(2));
+      const taxAmount = Number(((subtotal * taxRate) / 100).toFixed(2));
+      const serviceAmount = Number(((subtotal * serviceRate) / 100).toFixed(2));
+      const totalAmount = Number((subtotal + taxAmount + serviceAmount).toFixed(2));
+
+      const orderCount = await queryRunner.manager.count(Order, { where: { tenantId } });
+      const orderNumber = `ORD-${String(orderCount + 1).padStart(4, '0')}`;
+      const roomLabel = targetRoomNumber ? `Room #${targetRoomNumber}` : 'Room Service';
+
+      const savedOrder = await queryRunner.manager.save(
+        queryRunner.manager.create(Order, {
+          orderNumber,
+          tenantId,
+          propertyId,
+          shiftId: activeShift ? activeShift.id : undefined,
+          tableNumber: roomLabel,
+          roomId: targetRoomId,
+          roomNumber: targetRoomNumber,
+          createdByUserId: userId,
+          orderType: OrderType.ROOM_SERVICE,
+          status: OrderStatus.PAID,
+          customerName: reservation.guest?.fullName || undefined,
+          guestCount: Math.max(1, Number(reservation.adultsCount || 1)),
+          subtotal,
+          discountAmount: 0,
+          taxAmount,
+          serviceChargeAmount: serviceAmount,
+          totalAmount,
+          notes: dto.notes?.trim() || undefined,
+        }),
+      );
+
+      for (const item of orderItemsToSave) {
+        item.orderId = savedOrder.id;
+        await queryRunner.manager.save(item);
+      }
+      savedOrder.items = orderItemsToSave;
+
+      const billCount = await queryRunner.manager.count(Bill, { where: { tenantId } });
+      const savedBill = await queryRunner.manager.save(
+        queryRunner.manager.create(Bill, {
+          billNumber: `INV-${String(billCount + 1).padStart(5, '0')}`,
+          tenantId,
+          propertyId,
+          orderId: savedOrder.id,
+          subtotal,
+          discountAmount: 0,
+          taxAmount,
+          serviceChargeAmount: serviceAmount,
+          grandTotal: totalAmount,
+          generatedByUserId: userId,
+          status: BillStatus.PAID,
+        }),
+      );
+
+      const paymentCount = await queryRunner.manager.count(Payment, { where: { tenantId } });
+      const receiptNumber = `RCP-${String(paymentCount + 1).padStart(5, '0')}`;
+      const transactionRef = `Folio #${folio.id.substring(0, 8).toUpperCase()} - ${roomLabel} (${
+        reservation.guest?.fullName || 'Guest'
+      })`;
+
+      await queryRunner.manager.save(
+        queryRunner.manager.create(Payment, {
+          receiptNumber,
+          tenantId,
+          propertyId,
+          orderId: savedOrder.id,
+          billId: savedBill.id,
+          shiftId: activeShift ? activeShift.id : undefined,
+          paymentMethod: PaymentMethod.ROOM_CHARGE,
+          amountPaid: totalAmount,
+          changeGiven: 0,
+          transactionRef,
+          roomId: targetRoomId || undefined,
+          processedByUserId: userId,
+          status: PaymentStatus.COMPLETED,
+        }),
+      );
+
+      // Optional KOT dispatch to Kitchen Display System (KDS)
+      let savedKot: KOT | null = null;
+      const shouldSendKot = dto.sendToKitchen !== false;
+      if (shouldSendKot) {
+        const kotCount = await queryRunner.manager.count(KOT, { where: { tenantId } });
+        const kotNumber = `KOT-${String(kotCount + 1).padStart(4, '0')}`;
+        savedKot = await queryRunner.manager.save(
+          queryRunner.manager.create(KOT, {
+            kotNumber,
+            tenantId,
+            propertyId,
+            orderId: savedOrder.id,
+            tableNumber: roomLabel,
+            status: KOTStatus.PENDING,
+            notes: dto.notes?.trim() || undefined,
+          }),
+        );
+        const kotItems: KOTItem[] = [];
+        for (const oi of orderItemsToSave) {
+          kotItems.push(
+            await queryRunner.manager.save(
+              queryRunner.manager.create(KOTItem, {
+                kotId: savedKot.id,
+                orderItemId: oi.id,
+                productName: oi.productName,
+                quantity: oi.quantity,
+                notes: oi.notes || undefined,
+                status: KOTStatus.PENDING,
+              }),
+            ),
+          );
+        }
+        savedKot.items = kotItems;
+      }
+
+      // Post itemized charge onto Guest Folio
+      const itemsSummary = this.formatOrderItemsSummary(orderItemsToSave);
+      const folioDesc = `${roomLabel} · Room Service #${orderNumber} (${itemsSummary})`.slice(
+        0,
+        255,
+      );
+
+      const savedFolioItem = await queryRunner.manager.save(
+        queryRunner.manager.create(FolioItem, {
+          folioId: folio.id,
+          chargeType: FolioChargeType.ROOM_SERVICE,
+          description: folioDesc,
+          amount: totalAmount,
+          referenceId: orderNumber,
+        }),
+      );
+
+      folio.totalCharges = Number((Number(folio.totalCharges) + totalAmount).toFixed(2));
+      folio.balanceDue = Number(
+        (Number(folio.totalCharges) - Number(folio.totalPayments)).toFixed(2),
+      );
+      folio.status =
+        folio.balanceDue <= 0.05 && folio.balanceDue >= -0.05
+          ? FolioStatus.SETTLED
+          : FolioStatus.OPEN;
+      const savedFolio = await queryRunner.manager.save(folio);
+
+      await queryRunner.manager.save(
+        queryRunner.manager.create(AuditLog, {
+          tenantId,
+          propertyId,
+          userId,
+          action: 'FOLIO_POS_ROOM_SERVICE_POSTED',
+          entity: 'GuestFolio',
+          entityId: folio.id,
+          details: JSON.stringify({
+            orderNumber,
+            kotNumber: savedKot?.kotNumber || null,
+            roomNumber: targetRoomNumber,
+            itemsSummary,
+            amount: totalAmount,
+          }),
+        }),
+      );
+
+      await queryRunner.commitTransaction();
+
+      // Deduct BOM/recipe inventory outside main DB transaction
+      try {
+        await this.inventoryService.deductIngredientsForOrder(
+          tenantId,
+          propertyId,
+          orderItemsToSave.map((oi) => ({
+            productId: oi.productId,
+            quantity: oi.quantity,
+          })),
+          savedKot?.kotNumber || orderNumber,
+        );
+      } catch (err) {
+        console.warn('[POS] Room-service recipe inventory deduction error:', err);
+      }
+
+      try {
+        if (savedKot) {
+          this.eventsGateway.notifyNewKot(propertyId, savedKot);
+        }
+        this.eventsGateway.notifyFolioUpdate(propertyId, savedFolio);
+      } catch (err) {
+        console.error('Failed to dispatch websocket events for room-service folio charge:', err);
+      }
+
+      return {
+        order: savedOrder,
+        kot: savedKot,
+        folioItem: savedFolioItem,
+        folio: savedFolio,
       };
     } catch (err) {
       await queryRunner.rollbackTransaction();

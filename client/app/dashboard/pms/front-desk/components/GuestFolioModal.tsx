@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { pmsApi } from '@/lib/api';
+import { pmsApi, posApi } from '@/lib/api';
 import { printA4Document } from '@/lib/print';
 import {
   Plus,
+  Minus,
   Printer,
   LogOut,
   X,
@@ -21,6 +22,10 @@ import {
   AlertCircle,
   BedDouble,
   Key,
+  UtensilsCrossed,
+  Search,
+  ChefHat,
+  ReceiptText,
 } from 'lucide-react';
 import {
   FolioItemRecord,
@@ -66,12 +71,26 @@ export default function GuestFolioModal({
 }: GuestFolioModalProps) {
   const folioPrintRef = useRef<HTMLDivElement>(null);
   const [postChargeOpen, setPostChargeOpen] = useState(false);
+  const [chargeMode, setChargeMode] = useState<'POS_MENU' | 'CUSTOM'>('POS_MENU');
   const [newCharge, setNewCharge] = useState({
     chargeType: 'MINIBAR',
     description: 'Minibar Snacks & Beverages',
     quantity: 1,
     amount: 1500,
   });
+
+  // POS Menu Picker State inside Post Charge Modal
+  const [posProducts, setPosProducts] = useState<any[]>([]);
+  const [posCategories, setPosCategories] = useState<any[]>([]);
+  const [loadingPosMenu, setLoadingPosMenu] = useState(false);
+  const [posSearch, setPosSearch] = useState('');
+  const [posCategoryId, setPosCategoryId] = useState('');
+  const [posCart, setPosCart] = useState<
+    Array<{ productId: string; name: string; price: number; quantity: number }>
+  >([]);
+  const [posSendToKitchen, setPosSendToKitchen] = useState(true);
+  const [posRoomId, setPosRoomId] = useState('');
+  const [posNotes, setPosNotes] = useState('');
 
   const [postPaymentOpen, setPostPaymentOpen] = useState(false);
   const [newPayment, setNewPayment] = useState({
@@ -131,7 +150,11 @@ export default function GuestFolioModal({
     .reduce((sum, i) => sum + Number(i.amount), 0);
 
   const posTotal = activeItems
-    .filter((i) => Number(i.amount) >= 0 && i.chargeType === 'RESTAURANT_POS')
+    .filter(
+      (i) =>
+        Number(i.amount) >= 0 &&
+        (i.chargeType === 'RESTAURANT_POS' || i.chargeType === 'ROOM_SERVICE'),
+    )
     .reduce((sum, i) => sum + Number(i.amount), 0);
 
   const extrasTotal = activeItems
@@ -141,6 +164,7 @@ export default function GuestFolioModal({
         i.chargeType !== 'ROOM_CHARGE' &&
         i.chargeType !== 'TAX' &&
         i.chargeType !== 'RESTAURANT_POS' &&
+        i.chargeType !== 'ROOM_SERVICE' &&
         !i.referenceId?.startsWith('SVC-'),
     )
     .reduce((sum, i) => sum + Number(i.amount), 0);
@@ -167,6 +191,112 @@ export default function GuestFolioModal({
       referenceNumber: '',
     });
     setRefundOpen(true);
+  };
+
+  const openPostChargeModal = async (initialMode: 'POS_MENU' | 'CUSTOM' = 'POS_MENU') => {
+    setChargeMode(initialMode);
+    setPosCart([]);
+    setPosNotes('');
+    setPosSearch('');
+    setPosCategoryId('');
+    setPosSendToKitchen(true);
+    const checkedInSlots = (folio?.reservation?.reservationRooms || []).filter(
+      (rr) => rr.status === 'CHECKED_IN' && rr.roomId,
+    );
+    setPosRoomId(checkedInSlots[0]?.roomId || folio?.room?.id || '');
+    setPostChargeOpen(true);
+
+    if (posProducts.length === 0) {
+      setLoadingPosMenu(true);
+      try {
+        const [prods, cats] = await Promise.all([
+          posApi.getProducts(),
+          posApi.getCategories(),
+        ]);
+        setPosProducts(Array.isArray(prods) ? prods : []);
+        setPosCategories(Array.isArray(cats) ? cats : []);
+      } catch (err) {
+        console.error('Failed to load POS menu for folio:', err);
+      } finally {
+        setLoadingPosMenu(false);
+      }
+    }
+  };
+
+  const addPosCartItem = (prod: any) => {
+    setPosCart((prev) => {
+      const existing = prev.find((i) => i.productId === prod.id);
+      if (existing) {
+        return prev.map((i) =>
+          i.productId === prod.id ? { ...i, quantity: i.quantity + 1 } : i,
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: prod.id,
+          name: prod.name,
+          price: Number(prod.price || 0),
+          quantity: 1,
+        },
+      ];
+    });
+  };
+
+  const updatePosCartQty = (productId: string, delta: number) => {
+    setPosCart((prev) =>
+      prev
+        .map((i) =>
+          i.productId === productId ? { ...i, quantity: i.quantity + delta } : i,
+        )
+        .filter((i) => i.quantity > 0),
+    );
+  };
+
+  const posCartSubtotal = posCart.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  const posTaxRate = Number(folio?.property?.defaultTaxRate ?? 10);
+  const posSvcRate = Number(folio?.property?.serviceChargeRate ?? 0);
+  const posCartTax = Number(((posCartSubtotal * posTaxRate) / 100).toFixed(2));
+  const posCartSvc = Number(((posCartSubtotal * posSvcRate) / 100).toFixed(2));
+  const posCartGrandTotal = Number((posCartSubtotal + posCartTax + posCartSvc).toFixed(2));
+
+  const filteredPosProducts = posProducts.filter((p) => {
+    if (posCategoryId && p.categoryId !== posCategoryId) return false;
+    if (posSearch.trim()) {
+      const q = posSearch.trim().toLowerCase();
+      return (
+        p.name?.toLowerCase().includes(q) ||
+        p.sku?.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const handlePostPosCharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folio || posCart.length === 0) return;
+    setSubmitting(true);
+    try {
+      const result = await pmsApi.postFolioPosCharge(folio.reservationId, {
+        items: posCart.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+        roomId: posRoomId || undefined,
+        sendToKitchen: posSendToKitchen,
+        notes: posNotes.trim() || undefined,
+      });
+      setPostChargeOpen(false);
+      setPosCart([]);
+      await Promise.all([onRefreshFolio(folio.reservationId), onReloadOverview()]);
+      onFeedback(
+        'success',
+        result?.kot?.kotNumber
+          ? `Room Service #${result.order?.orderNumber} posted to folio & ${result.kot.kotNumber} sent to Kitchen!`
+          : `Room Service #${result.order?.orderNumber} posted directly to guest folio.`,
+      );
+    } catch (err: unknown) {
+      onFeedback('error', getErrorMessage(err, 'Failed to post room-service POS items'));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handlePostCharge = async (e: React.FormEvent) => {
@@ -563,11 +693,11 @@ export default function GuestFolioModal({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setPostChargeOpen(true)}
+                    onClick={() => void openPostChargeModal('POS_MENU')}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#00C48C] text-[11px] font-bold text-[#0F172A]"
                   >
-                    <Plus className="w-3.5 h-3.5 text-[#00C48C]" />
-                    <span>Post Charge</span>
+                    <UtensilsCrossed className="w-3.5 h-3.5 text-[#00C48C]" />
+                    <span>Order Meal / Post Charge</span>
                   </button>
                   <button
                     type="button"
@@ -665,7 +795,7 @@ export default function GuestFolioModal({
                 </div>
               </div>
               <div className="px-3 py-2 rounded-xl bg-white border border-[#E2E8F0]">
-                <div className="text-[#64748B] font-semibold">Restaurant POS</div>
+                <div className="text-[#64748B] font-semibold">Dining & Room Service</div>
                 <div className="font-mono font-bold text-[#0F172A] mt-0.5">
                   {formatMoney(posTotal, currency)}
                 </div>
@@ -957,7 +1087,7 @@ export default function GuestFolioModal({
         )}
       </div>
 
-      {/* Sub-Modal: Post In-Room Charge */}
+      {/* Sub-Modal: Order POS Menu Items / Post In-Room Charge */}
       {postChargeOpen && (
         <div
           onClick={(e) => {
@@ -965,86 +1095,363 @@ export default function GuestFolioModal({
           }}
           className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4 z-60 print:hidden"
         >
-          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-sm p-5">
-            <h3 className="text-sm font-bold text-[#0F172A] mb-3">Post In-Room Charge</h3>
-            <form onSubmit={handlePostCharge} className="space-y-3">
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5">
+            <div className="flex items-center justify-between pb-3 border-b border-[#F1F5F9] mb-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">
-                  Charge Category
-                </label>
-                <select
-                  value={newCharge.chargeType}
-                  onChange={(e) => setNewCharge({ ...newCharge, chargeType: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold"
-                >
-                  <option value="MINIBAR">Minibar Consumables</option>
-                  <option value="ROOM_SERVICE">Room Service Dining</option>
-                  <option value="LAUNDRY">Express Laundry</option>
-                  <option value="RESTAURANT_POS">Restaurant POS Transfer</option>
-                  <option value="OTHER">Other / Spa / Airport Transfer / Damages</option>
-                </select>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  Add Meal / Charge to Guest Folio
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Pick live POS menu items (with optional Kitchen KOT) or post a manual charge.
+                </p>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">
-                  Item Description
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newCharge.description}
-                  onChange={(e) => setNewCharge({ ...newCharge, description: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-medium"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setPostChargeOpen(false)}
+                className="text-[#94A3B8] hover:text-[#0F172A]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* 2-Tab Switcher: POS Menu Items vs Manual Charge */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F1F5F9] mb-4 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setChargeMode('POS_MENU')}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition ${
+                  chargeMode === 'POS_MENU'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                <UtensilsCrossed className="w-3.5 h-3.5 text-[#00C48C]" />
+                <span>Menu / POS Items</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setChargeMode('CUSTOM')}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition ${
+                  chargeMode === 'CUSTOM'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                <ReceiptText className="w-3.5 h-3.5 text-blue-600" />
+                <span>Custom / Manual Charge</span>
+              </button>
+            </div>
+
+            {chargeMode === 'POS_MENU' ? (
+              <form onSubmit={handlePostPosCharge} className="space-y-3.5">
+                {/* Multi-room selector if booking has multiple checked-in rooms */}
+                {isMultiRoom && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#334155] mb-1">
+                      Deliver / Tag to Room
+                    </label>
+                    <select
+                      value={posRoomId}
+                      onChange={(e) => setPosRoomId(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold"
+                    >
+                      {resRooms
+                        .filter((rr) => rr.status === 'CHECKED_IN' && rr.roomId)
+                        .map((rr) => (
+                          <option key={rr.id} value={rr.roomId || ''}>
+                            Room #{rr.room?.roomNumber || '—'} ({rr.roomType?.name || 'Standard'})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Search & Category Filter */}
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={posSearch}
+                      onChange={(e) => setPosSearch(e.target.value)}
+                      placeholder="Search menu items (e.g. Fried Rice, Devilled Chicken, Juice)..."
+                      className="w-full pl-8 pr-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs focus:bg-white focus:outline-none focus:border-[#00C48C]"
+                    />
+                  </div>
+                  {posCategories.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPosCategoryId('')}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold whitespace-nowrap ${
+                          posCategoryId === ''
+                            ? 'bg-[#0F172A] text-white'
+                            : 'bg-[#F1F5F9] text-[#64748B] hover:text-[#0F172A]'
+                        }`}
+                      >
+                        All ({posProducts.length})
+                      </button>
+                      {posCategories.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setPosCategoryId(cat.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold whitespace-nowrap ${
+                            posCategoryId === cat.id
+                              ? 'bg-[#00C48C] text-white'
+                              : 'bg-[#F1F5F9] text-[#64748B] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          {cat.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Catalog Picker */}
+                <div className="border border-[#E2E8F0] rounded-xl divide-y divide-[#F1F5F9] max-h-52 overflow-y-auto">
+                  {loadingPosMenu ? (
+                    <div className="py-8 text-center text-xs text-[#64748B]">
+                      <RefreshCw className="w-4 h-4 animate-spin mx-auto mb-1.5 text-[#00C48C]" />
+                      Loading POS menu catalog...
+                    </div>
+                  ) : filteredPosProducts.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-[#94A3B8]">
+                      No matching POS menu items found.
+                    </div>
+                  ) : (
+                    filteredPosProducts.map((prod) => {
+                      const inCart = posCart.find((i) => i.productId === prod.id);
+                      return (
+                        <div
+                          key={prod.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#F8FAFC]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#0F172A] truncate">
+                              {prod.name}
+                            </div>
+                            <div className="text-[10.5px] font-mono text-[#00C48C] font-bold">
+                              {formatMoney(prod.price, currency)}
+                            </div>
+                          </div>
+                          {inCart ? (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => updatePosCartQty(prod.id, -1)}
+                                className="w-6 h-6 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] flex items-center justify-center text-[#334155]"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="w-6 text-center text-xs font-mono font-bold text-[#0F172A]">
+                                {inCart.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updatePosCartQty(prod.id, 1)}
+                                className="w-6 h-6 rounded-lg bg-[#00C48C] hover:bg-[#00B07D] text-white flex items-center justify-center"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => addPosCartItem(prod)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#065F46] text-[11px] font-bold shrink-0"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Selected Items Summary */}
+                {posCart.length > 0 && (
+                  <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-1.5 text-xs">
+                    <div className="font-bold text-[#065F46] flex items-center justify-between">
+                      <span>Selected Items ({posCart.reduce((s, i) => s + i.quantity, 0)})</span>
+                      <button
+                        type="button"
+                        onClick={() => setPosCart([])}
+                        className="text-[10.5px] font-semibold text-rose-600 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="space-y-0.5 text-[11px] text-[#065F46]/90">
+                      {posCart.map((item) => (
+                        <div key={item.productId} className="flex justify-between">
+                          <span>
+                            {item.quantity}× {item.name}
+                          </span>
+                          <span className="font-mono font-bold">
+                            {formatMoney(item.price * item.quantity, currency)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="pt-1.5 border-t border-[#A7F3D0] space-y-0.5 text-[11px]">
+                      {(posCartTax > 0 || posCartSvc > 0) && (
+                        <div className="flex justify-between text-[#065F46]/80">
+                          <span>
+                            Subtotal +{' '}
+                            {[
+                              posTaxRate > 0 && `Tax ${posTaxRate}%`,
+                              posSvcRate > 0 && `Svc ${posSvcRate}%`,
+                            ]
+                              .filter(Boolean)
+                              .join(' & ')}
+                          </span>
+                          <span className="font-mono">
+                            {formatMoney(posCartSubtotal, currency)} +{' '}
+                            {formatMoney(posCartTax + posCartSvc, currency)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between font-extrabold text-xs text-[#065F46]">
+                        <span>Total to Post to Folio</span>
+                        <span className="font-mono">{formatMoney(posCartGrandTotal, currency)}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Kitchen Notes & KDS Toggle */}
                 <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">Quantity</label>
+                  <label className="block text-[11px] font-bold text-[#334155] mb-1">
+                    Kitchen / Delivery Notes (Optional)
+                  </label>
                   <input
-                    type="number"
-                    min="1"
-                    required
-                    value={newCharge.quantity}
-                    onChange={(e) =>
-                      setNewCharge({ ...newCharge, quantity: Math.max(1, Number(e.target.value)) })
-                    }
-                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                    type="text"
+                    value={posNotes}
+                    onChange={(e) => setPosNotes(e.target.value)}
+                    placeholder="e.g. Less spicy, deliver at 8:00 PM"
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs"
                   />
+                </div>
+
+                <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={posSendToKitchen}
+                    onChange={(e) => setPosSendToKitchen(e.target.checked)}
+                    className="w-4 h-4 accent-[#00C48C] rounded"
+                  />
+                  <ChefHat className="w-4 h-4 text-[#00C48C] shrink-0" />
+                  <div>
+                    <div className="font-bold text-[#0F172A]">Send KOT to Kitchen Display (KDS)</div>
+                    <div className="text-[10.5px] text-[#64748B]">
+                      Uncheck if items were already served or handed over from counter/minibar.
+                    </div>
+                  </div>
+                </label>
+
+                <div className="pt-2 flex justify-end gap-2 border-t border-[#F1F5F9]">
+                  <button
+                    type="button"
+                    onClick={() => setPostChargeOpen(false)}
+                    className="px-3.5 py-2 border border-[#E2E8F0] text-xs font-semibold rounded-xl text-[#64748B]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || posCart.length === 0}
+                    className="px-4 py-2 bg-[#00C48C] hover:bg-[#00B07D] text-white text-xs font-bold rounded-xl shadow-xs disabled:opacity-50"
+                  >
+                    {submitting
+                      ? 'Posting...'
+                      : `Post to Folio (${formatMoney(posCartGrandTotal, currency)})`}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handlePostCharge} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#334155] mb-1">
+                    Charge Category
+                  </label>
+                  <select
+                    value={newCharge.chargeType}
+                    onChange={(e) => setNewCharge({ ...newCharge, chargeType: e.target.value })}
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-bold"
+                  >
+                    <option value="MINIBAR">Minibar Consumables</option>
+                    <option value="ROOM_SERVICE">Room Service Dining</option>
+                    <option value="LAUNDRY">Express Laundry</option>
+                    <option value="RESTAURANT_POS">Restaurant POS Transfer</option>
+                    <option value="OTHER">Other / Spa / Airport Transfer / Damages</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#334155] mb-1">
-                    Unit Amount ({currency})
+                    Item Description
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
+                    type="text"
                     required
-                    value={newCharge.amount}
-                    onChange={(e) => setNewCharge({ ...newCharge, amount: Number(e.target.value) })}
-                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                    value={newCharge.description}
+                    onChange={(e) => setNewCharge({ ...newCharge, description: e.target.value })}
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-medium"
                   />
                 </div>
-              </div>
-              <div className="text-[11px] text-[#64748B] font-mono text-right">
-                Line Total: <strong>{formatMoney(newCharge.amount * newCharge.quantity, currency)}</strong>
-              </div>
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPostChargeOpen(false)}
-                  className="px-3 py-1.5 border border-[#E2E8F0] text-xs font-semibold rounded-xl text-[#64748B]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-3 py-1.5 bg-[#00C48C] text-white text-xs font-bold rounded-xl shadow-xs disabled:opacity-50"
-                >
-                  {submitting ? 'Posting...' : 'Post Charge'}
-                </button>
-              </div>
-            </form>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1">Quantity</label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={newCharge.quantity}
+                      onChange={(e) =>
+                        setNewCharge({ ...newCharge, quantity: Math.max(1, Number(e.target.value)) })
+                      }
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1">
+                      Unit Amount ({currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={newCharge.amount}
+                      onChange={(e) => setNewCharge({ ...newCharge, amount: Number(e.target.value) })}
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold"
+                    />
+                  </div>
+                </div>
+                <div className="text-[11px] text-[#64748B] font-mono text-right">
+                  Line Total: <strong>{formatMoney(newCharge.amount * newCharge.quantity, currency)}</strong>
+                </div>
+                <div className="pt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPostChargeOpen(false)}
+                    className="px-3 py-1.5 border border-[#E2E8F0] text-xs font-semibold rounded-xl text-[#64748B]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-3 py-1.5 bg-[#00C48C] text-white text-xs font-bold rounded-xl shadow-xs disabled:opacity-50"
+                  >
+                    {submitting ? 'Posting...' : 'Post Charge'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

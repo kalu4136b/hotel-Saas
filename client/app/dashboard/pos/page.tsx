@@ -54,7 +54,7 @@ function POSTerminalContent() {
   const [loading, setLoading] = useState(true);
 
   // Active Cart State
-  const [orderType, setOrderType] = useState<'DINE_IN' | 'TAKEAWAY'>('DINE_IN');
+  const [orderType, setOrderType] = useState<'DINE_IN' | 'TAKEAWAY' | 'ROOM_SERVICE'>('DINE_IN');
   const [selectedTableId, setSelectedTableId] = useState<string>('');
   const [customerName, setCustomerName] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -84,6 +84,9 @@ function POSTerminalContent() {
     setOrderType(order.orderType || 'DINE_IN');
     if (order.tableId) {
       setSelectedTableId(order.tableId);
+    }
+    if (order.roomId) {
+      setSelectedRoomId(order.roomId);
     }
     if (order.customerName) {
       setCustomerName(order.customerName);
@@ -261,6 +264,10 @@ function POSTerminalContent() {
       alert('Please select a dining table for dine-in orders.');
       return;
     }
+    if (orderType === 'ROOM_SERVICE' && !selectedRoomId) {
+      alert('Please select an occupied guest room for room service orders.');
+      return;
+    }
 
     setProcessing(true);
     setFeedbackMsg(null);
@@ -268,6 +275,7 @@ function POSTerminalContent() {
       const order = await posApi.createOrder({
         orderType,
         tableId: orderType === 'DINE_IN' ? selectedTableId : undefined,
+        roomId: orderType === 'ROOM_SERVICE' ? selectedRoomId : undefined,
         customerName: customerName || undefined,
         notes: orderNotes || undefined,
         items: cart.map((i) => ({
@@ -442,10 +450,32 @@ function POSTerminalContent() {
     }
   };
 
+  const loadOccupiedRooms = async (preferredRoomId?: string) => {
+    setLoadingRooms(true);
+    try {
+      const list = await posApi.getOccupiedRooms();
+      const valid = Array.isArray(list) ? list : [];
+      setOccupiedRooms(valid);
+      if (preferredRoomId && valid.some((r: any) => r.roomId === preferredRoomId)) {
+        setSelectedRoomId(preferredRoomId);
+      } else if (valid.length > 0 && !valid.some((r: any) => r.roomId === selectedRoomId)) {
+        setSelectedRoomId(valid[0].roomId);
+      }
+      return valid;
+    } catch (err) {
+      console.error('Failed to load in-house guests for room charge:', err);
+      return [];
+    } finally {
+      setLoadingRooms(false);
+    }
+  };
+
   // 4. Open Payment Modal with In-House Guests
   const openPaymentModal = async (overrideAmount?: number | string) => {
+    if (orderType === 'ROOM_SERVICE' || activeOrder?.orderType === 'ROOM_SERVICE') {
+      setPaymentMethod('ROOM_CHARGE');
+    }
     setPaymentModalOpen(true);
-    setLoadingRooms(true);
     if (overrideAmount !== undefined && overrideAmount !== null && Number(overrideAmount) > 0) {
       setAmountTendered(Number(overrideAmount).toFixed(2));
     } else {
@@ -455,18 +485,7 @@ function POSTerminalContent() {
         return fallback ? Number(fallback).toFixed(2) : '';
       });
     }
-    try {
-      const inHouseReservations = await pmsApi.getReservations('CHECKED_IN');
-      const valid = inHouseReservations || [];
-      setOccupiedRooms(valid);
-      if (valid.length > 0 && valid[0].roomId) {
-        setSelectedRoomId(valid[0].roomId);
-      }
-    } catch (err) {
-      console.error('Failed to load in-house guests for room charge:', err);
-    } finally {
-      setLoadingRooms(false);
-    }
+    await loadOccupiedRooms(activeOrder?.roomId || selectedRoomId || undefined);
   };
 
   // 5. Settle Payment
@@ -699,8 +718,8 @@ function POSTerminalContent() {
             )}
           </div>
 
-          {/* Dine-In / Takeaway Switcher */}
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#F1F5F9] mb-4 text-xs font-bold">
+          {/* Dine-In / Takeaway / Room Service Switcher */}
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F1F5F9] mb-4 text-xs font-bold">
             <button
               onClick={() => setOrderType('DINE_IN')}
               className={`py-1.5 rounded-lg transition-all ${
@@ -721,7 +740,64 @@ function POSTerminalContent() {
             >
               Takeaway
             </button>
+            <button
+              onClick={async () => {
+                setOrderType('ROOM_SERVICE');
+                const roomsList = await loadOccupiedRooms(selectedRoomId || undefined);
+                if (roomsList.length > 0) {
+                  const chosen =
+                    roomsList.find((r: any) => r.roomId === selectedRoomId) || roomsList[0];
+                  if (chosen?.guestName) setCustomerName(chosen.guestName);
+                }
+              }}
+              className={`py-1.5 rounded-lg transition-all flex items-center justify-center gap-1 ${
+                orderType === 'ROOM_SERVICE'
+                  ? 'bg-[#0284C7] text-white shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Hotel className="w-3.5 h-3.5" />
+              <span>Room</span>
+            </button>
           </div>
+
+          {/* Occupied Room Selector (if Room Service) */}
+          {orderType === 'ROOM_SERVICE' && (
+            <div className="mb-4 p-3 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1.5">
+              <label className="block text-[11px] font-bold text-blue-900">
+                Select Occupied Guest Room *
+              </label>
+              {loadingRooms ? (
+                <div className="text-[11px] text-blue-700">Loading in-house rooms...</div>
+              ) : occupiedRooms.length === 0 ? (
+                <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                  No checked-in guests found. Check in a guest at PMS Front Desk first.
+                </div>
+              ) : (
+                <select
+                  value={selectedRoomId}
+                  onChange={(e) => {
+                    const rid = e.target.value;
+                    setSelectedRoomId(rid);
+                    const match = occupiedRooms.find((r: any) => r.roomId === rid);
+                    if (match?.guestName) setCustomerName(match.guestName);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-blue-200 bg-white text-xs font-bold text-[#0F172A] outline-none"
+                >
+                  <option value="">-- Choose Checked-In Room --</option>
+                  {occupiedRooms.map((r: any) => (
+                    <option key={r.roomId} value={r.roomId}>
+                      Room #{r.roomNumber} — {r.guestName} ({r.roomTypeName})
+                      {r.roomsCount > 1 ? ' · Group Folio' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <p className="text-[10.5px] text-blue-700">
+                KOT prints with the Room # and settlement defaults straight to the Guest Folio.
+              </p>
+            </div>
+          )}
 
           {/* Active Order In-Progress Alert Banner */}
           {activeOrder && (
@@ -1081,9 +1157,10 @@ function POSTerminalContent() {
                         onChange={(e) => setSelectedRoomId(e.target.value)}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#0F172A] outline-none"
                       >
-                        {occupiedRooms.map((res: any) => (
-                          <option key={res.id} value={res.roomId}>
-                            Room {res.room?.roomNumber || 'N/A'} — {res.guest?.fullName} ({res.roomType?.name || 'Standard'})
+                        {occupiedRooms.map((r: any) => (
+                          <option key={r.roomId} value={r.roomId}>
+                            Room #{r.roomNumber || 'N/A'} — {r.guestName} ({r.roomTypeName || 'Standard'})
+                            {r.roomsCount > 1 ? ' · Group Folio' : ''}
                           </option>
                         ))}
                       </select>

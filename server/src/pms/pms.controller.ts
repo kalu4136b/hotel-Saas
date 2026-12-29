@@ -12,13 +12,17 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard, RequirePermissions } from '../auth/permissions.guard';
 import { PmsService } from './pms.service';
+import { PosService } from '../pos/pos.service';
 import { CleanlinessStatus, RoomStatus, FolioChargeType, ReservationStatus } from '../entities';
 
 @Controller('api/pms')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequirePermissions('pms_hub', 'pms_rooms', 'pms_housekeeping', 'pms_reservations', 'pms_front_desk', 'pos')
 export class PmsController {
-  constructor(private readonly pmsService: PmsService) {}
+  constructor(
+    private readonly pmsService: PmsService,
+    private readonly posService: PosService,
+  ) {}
 
   private getPropId(req: any): string | undefined {
     return req.user?.propertyId || req.user?.property?.id;
@@ -481,6 +485,28 @@ export class PmsController {
       reservationId,
       dto,
       this.getUserId(req),
+    );
+  }
+
+  @RequirePermissions('pms_front_desk')
+  @Post('folios/:reservationId/pos-charge')
+  postFolioPosCharge(
+    @Request() req: any,
+    @Param('reservationId') reservationId: string,
+    @Body()
+    dto: {
+      items: Array<{ productId: string; quantity: number; notes?: string }>;
+      roomId?: string;
+      sendToKitchen?: boolean;
+      notes?: string;
+    },
+  ) {
+    return this.posService.createRoomServiceFolioCharge(
+      reservationId,
+      dto,
+      this.getUserId(req),
+      req.user.tenantId,
+      this.getPropId(req)!,
     );
   }
 

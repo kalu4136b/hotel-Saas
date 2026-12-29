@@ -32,6 +32,7 @@ export class PosController {
   }
 
   // Master Data
+  @RequirePermissions('pos', 'orders', 'tables', 'menu', 'kitchen', 'bar', 'pms_front_desk')
   @Get('categories')
   async getCategories(@Request() req: any) {
     return this.posService.getCategories(req.user.tenantId, this.getPropId(req)!);
@@ -45,9 +46,16 @@ export class PosController {
     return this.posService.createCategory(req.user.tenantId, this.getPropId(req)!, dto);
   }
 
+  @RequirePermissions('pos', 'orders', 'tables', 'menu', 'kitchen', 'bar', 'pms_front_desk')
   @Get('products')
   async getProducts(@Request() req: any, @Query('categoryId') categoryId?: string) {
     return this.posService.getProducts(req.user.tenantId, this.getPropId(req)!, categoryId);
+  }
+
+  @RequirePermissions('pos', 'orders', 'tables', 'menu', 'kitchen', 'bar', 'pms_front_desk')
+  @Get('occupied-rooms')
+  async getOccupiedRooms(@Request() req: any) {
+    return this.posService.getOccupiedRooms(req.user.tenantId, this.getPropId(req)!);
   }
 
   @Post('products')
@@ -165,6 +173,7 @@ export class PosController {
     dto: {
       orderType: OrderType;
       tableId?: string;
+      roomId?: string;
       customerName?: string;
       guestCount?: number;
       notes?: string;

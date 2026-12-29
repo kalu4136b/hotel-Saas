@@ -191,10 +191,22 @@ export default function OrdersPage() {
                         {ord.orderNumber}
                       </td>
                       <td className="py-3.5 px-4">
-                        <span className="font-semibold text-[#0F172A] block">
-                          {ord.tableNumber || (ord.orderType === 'TAKEAWAY' ? 'Takeaway' : 'Walk-in')}
+                        <span className="font-semibold text-[#0F172A] flex items-center gap-1.5">
+                          <span>
+                            {ord.roomNumber
+                              ? `Room #${ord.roomNumber}`
+                              : ord.tableNumber || (ord.orderType === 'TAKEAWAY' ? 'Takeaway' : 'Walk-in')}
+                          </span>
+                          {ord.orderType === 'ROOM_SERVICE' && (
+                            <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200">
+                              ROOM SERVICE
+                            </span>
+                          )}
                         </span>
-                        <span className="text-[10px] text-[#64748B]">{ord.orderType}</span>
+                        <span className="text-[10px] text-[#64748B]">
+                          {ord.customerName ? `${ord.customerName} · ` : ''}
+                          {ord.orderType}
+                        </span>
                       </td>
                       <td className="py-3.5 px-4 text-[#64748B]">
                         {ord.items?.map((i: any) => `${i.quantity}x ${i.productName}`).join(', ')}
