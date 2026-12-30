@@ -7,6 +7,7 @@ import { useTenantModule } from '@/lib/useTenantModule';
 import AdditionalGuestIdsSection, {
   AdditionalGuestIdEntry,
 } from '../front-desk/components/AdditionalGuestIdsSection';
+import BookingCommissionSection from '../front-desk/components/BookingCommissionSection';
 import {
   formatStayDuration,
   formatStayWindow,
@@ -44,8 +45,13 @@ export default function ReservationsPage() {
 
   // New Booking Modal State
   const isSimplifiedGuestMode = useTenantModule('pms_simplified_guest_ids');
+  const isCommissionEnabled = useTenantModule('pms_referral_commissions');
   const [newBookingModalOpen, setNewBookingModalOpen] = useState(false);
   const [creatingBooking, setCreatingBooking] = useState(false);
+  const [hasCommission, setHasCommission] = useState(false);
+  const [commissionAmount, setCommissionAmount] = useState('500');
+  const [commissionPaidNow, setCommissionPaidNow] = useState(false);
+  const [commissionNotes, setCommissionNotes] = useState('');
   const [additionalGuestIds, setAdditionalGuestIds] = useState<
     AdditionalGuestIdEntry[]
   >([]);
@@ -267,9 +273,23 @@ export default function ReservationsPage() {
         depositPaid: Number(newBooking.depositPaid) || 0,
         source: newBooking.source,
         specialRequests: newBooking.specialRequests,
+        hasCommission: isCommissionEnabled ? hasCommission : undefined,
+        commissionAmount:
+          isCommissionEnabled && hasCommission
+            ? Number(commissionAmount || 500)
+            : undefined,
+        commissionPaidNow: isCommissionEnabled && hasCommission ? commissionPaidNow : undefined,
+        commissionNotes:
+          isCommissionEnabled && hasCommission && commissionNotes.trim()
+            ? commissionNotes.trim()
+            : undefined,
       });
 
       setAdditionalGuestIds([]);
+      setHasCommission(false);
+      setCommissionAmount('500');
+      setCommissionPaidNow(false);
+      setCommissionNotes('');
       setBookingRoomSlots([
         { roomTypeId: roomTypes[0]?.id || '', roomId: '', customTotalAmount: '' },
       ]);
@@ -988,6 +1008,20 @@ export default function ReservationsPage() {
                       })}
                     </span>
                   </div>
+                )}
+
+                {isCommissionEnabled && (
+                  <BookingCommissionSection
+                    enabled={hasCommission}
+                    onEnabledChange={setHasCommission}
+                    amount={commissionAmount}
+                    onAmountChange={setCommissionAmount}
+                    paidNow={commissionPaidNow}
+                    onPaidNowChange={setCommissionPaidNow}
+                    notes={commissionNotes}
+                    onNotesChange={setCommissionNotes}
+                    currency="LKR"
+                  />
                 )}
 
                 <div>

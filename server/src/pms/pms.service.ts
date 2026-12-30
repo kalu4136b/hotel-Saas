@@ -15,6 +15,7 @@ import {
   ReservationRoom,
   ReservationStatus,
   StayType,
+  CommissionStatus,
   GuestFolio,
   FolioStatus,
   FolioItem,
@@ -842,6 +843,55 @@ export class PmsService {
     };
   }
 
+  private resolveCommissionPayload(
+    modules: string[] | undefined,
+    dto: {
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionPaidNow?: boolean;
+      commissionNotes?: string;
+    },
+  ): {
+    hasCommission: boolean;
+    commissionAmount: number;
+    commissionStatus: CommissionStatus;
+    commissionPaidAt: Date | null;
+    commissionNotes: string | null;
+  } {
+    const isEnabled =
+      Array.isArray(modules) && modules.includes('pms_referral_commissions');
+
+    if (!isEnabled || !dto.hasCommission) {
+      return {
+        hasCommission: false,
+        commissionAmount: 0,
+        commissionStatus: CommissionStatus.NONE,
+        commissionPaidAt: null,
+        commissionNotes: null,
+      };
+    }
+
+    const rawAmount =
+      dto.commissionAmount !== undefined &&
+      dto.commissionAmount !== null &&
+      String(dto.commissionAmount).trim() !== ''
+        ? Number(dto.commissionAmount)
+        : 500;
+
+    if (isNaN(rawAmount) || rawAmount < 0) {
+      throw new BadRequestException('Commission amount must be a non-negative number');
+    }
+
+    const paidNow = Boolean(dto.commissionPaidNow);
+    return {
+      hasCommission: true,
+      commissionAmount: Number(rawAmount.toFixed(2)),
+      commissionStatus: paidNow ? CommissionStatus.PAID : CommissionStatus.PENDING,
+      commissionPaidAt: paidNow ? new Date() : null,
+      commissionNotes: dto.commissionNotes?.trim() || null,
+    };
+  }
+
   async createReservation(
     rawTenantId: string,
     rawPropertyId: string,
@@ -875,6 +925,10 @@ export class PmsService {
       depositPaid?: number;
       source?: string;
       specialRequests?: string;
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionPaidNow?: boolean;
+      commissionNotes?: string;
     },
     userId: string,
   ) {
@@ -883,6 +937,7 @@ export class PmsService {
       rawPropertyId,
     );
     const guestConfig = this.resolveSimplifiedGuestPayload(context.modules, dto);
+    const commissionConfig = this.resolveCommissionPayload(context.modules, dto);
     const queryRunner = ds.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -1048,6 +1103,11 @@ export class PmsService {
         source: dto.source || 'DIRECT',
         specialRequests: dto.specialRequests || undefined,
         additionalGuestIds: guestConfig.additionalGuestIds,
+        hasCommission: commissionConfig.hasCommission,
+        commissionAmount: commissionConfig.commissionAmount,
+        commissionStatus: commissionConfig.commissionStatus,
+        commissionPaidAt: commissionConfig.commissionPaidAt,
+        commissionNotes: commissionConfig.commissionNotes,
       });
 
       const savedReservation = await queryRunner.manager
@@ -1451,6 +1511,10 @@ export class PmsService {
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
       specialRequests?: string;
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionPaidNow?: boolean;
+      commissionNotes?: string;
     },
     userId: string,
   ) {
@@ -1473,6 +1537,7 @@ export class PmsService {
       rawPropertyId,
     );
     const guestConfig = this.resolveSimplifiedGuestPayload(context.modules, dto);
+    const commissionConfig = this.resolveCommissionPayload(context.modules, dto);
     const queryRunner = ds.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -1615,6 +1680,11 @@ export class PmsService {
           source: 'WALK_IN',
           specialRequests: dto.specialRequests?.trim() || undefined,
           additionalGuestIds: guestConfig.additionalGuestIds,
+          hasCommission: commissionConfig.hasCommission,
+          commissionAmount: commissionConfig.commissionAmount,
+          commissionStatus: commissionConfig.commissionStatus,
+          commissionPaidAt: commissionConfig.commissionPaidAt,
+          commissionNotes: commissionConfig.commissionNotes,
         }),
       );
 
@@ -3503,5 +3573,216 @@ export class PmsService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  // ==========================================
+  // 8. BOOKING COMMISSIONS (OPT-IN MODULE)
+  // ==========================================
+  async getCommissions(
+    rawTenantId: string,
+    rawPropertyId: string,
+    filters?: {
+      startDate?: string;
+      endDate?: string;
+      status?: string;
+      search?: string;
+    },
+  ) {
+    const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    if (
+      !Array.isArray(context.modules) ||
+      !context.modules.includes('pms_referral_commissions')
+    ) {
+      throw new BadRequestException('Booking Commissions module is not enabled for this tenant');
+    }
+
+    const qb = ds
+      .getRepository(Reservation)
+      .createQueryBuilder('res')
+      .leftJoinAndSelect('res.guest', 'guest')
+      .leftJoinAndSelect('res.room', 'room')
+      .leftJoinAndSelect('res.roomType', 'roomType')
+      .leftJoinAndSelect('res.reservationRooms', 'resRooms')
+      .leftJoinAndSelect('resRooms.room', 'resRoomPhysical')
+      .where('res.tenantId = :tenantId', { tenantId })
+      .andWhere('res.propertyId = :propertyId', { propertyId })
+      .andWhere('res.hasCommission = :hasCommission', { hasCommission: true });
+
+    if (filters?.startDate) {
+      qb.andWhere('res.checkInDate >= :startDate', { startDate: filters.startDate });
+    }
+    if (filters?.endDate) {
+      qb.andWhere('res.checkInDate <= :endDate', { endDate: filters.endDate });
+    }
+    if (filters?.status && filters.status !== 'ALL') {
+      qb.andWhere('res.commissionStatus = :status', { status: filters.status });
+    }
+    if (filters?.search?.trim()) {
+      const q = `%${filters.search.trim()}%`;
+      qb.andWhere(
+        '(res.reservationNumber LIKE :q OR guest.fullName LIKE :q OR room.roomNumber LIKE :q OR res.commissionNotes LIKE :q)',
+        { q },
+      );
+    }
+
+    qb.orderBy('res.createdAt', 'DESC');
+    const items = await qb.getMany();
+
+    const totalBookings = items.length;
+    let totalAmount = 0;
+    let pendingAmount = 0;
+    let paidAmount = 0;
+    let pendingCount = 0;
+    let paidCount = 0;
+
+    for (const r of items) {
+      const amt = Number(r.commissionAmount || 0);
+      totalAmount += amt;
+      if (r.commissionStatus === CommissionStatus.PAID) {
+        paidAmount += amt;
+        paidCount += 1;
+      } else if (r.commissionStatus === CommissionStatus.PENDING) {
+        pendingAmount += amt;
+        pendingCount += 1;
+      }
+    }
+
+    const prop = await ds.getRepository(Property).findOne({
+      where: { id: propertyId, tenantId },
+    });
+
+    return {
+      property: prop
+        ? {
+            id: prop.id,
+            name: prop.name,
+            currency: prop.currency || 'LKR',
+          }
+        : null,
+      summary: {
+        totalBookings,
+        totalAmount: Number(totalAmount.toFixed(2)),
+        pendingAmount: Number(pendingAmount.toFixed(2)),
+        paidAmount: Number(paidAmount.toFixed(2)),
+        pendingCount,
+        paidCount,
+      },
+      items: items.map((r) => {
+        const roomNumbers =
+          r.reservationRooms && r.reservationRooms.length > 0
+            ? r.reservationRooms
+                .map((rr) => rr.room?.roomNumber)
+                .filter((n): n is string => Boolean(n))
+            : r.room?.roomNumber
+            ? [r.room.roomNumber]
+            : [];
+        return {
+          id: r.id,
+          reservationNumber: r.reservationNumber,
+          guestName: r.guest?.fullName || 'Guest',
+          roomNumbers,
+          roomTypeName: r.roomType?.name || 'Standard',
+          checkInDate: r.checkInDate,
+          checkOutDate: r.checkOutDate,
+          stayStatus: r.status,
+          totalLodging: Number(r.totalAmount || 0),
+          hasCommission: r.hasCommission,
+          commissionAmount: Number(r.commissionAmount || 0),
+          commissionStatus: r.commissionStatus,
+          commissionPaidAt: r.commissionPaidAt,
+          commissionNotes: r.commissionNotes,
+          createdAt: r.createdAt,
+        };
+      }),
+    };
+  }
+
+  async updateReservationCommission(
+    rawTenantId: string,
+    rawPropertyId: string,
+    reservationId: string,
+    dto: {
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionStatus?: 'NONE' | 'PENDING' | 'PAID';
+      commissionNotes?: string | null;
+    },
+    userId: string,
+  ) {
+    const { ds, tenantId, propertyId, context } = await this.tenantConn.resolveTenantScope(
+      rawTenantId,
+      rawPropertyId,
+    );
+    if (
+      !Array.isArray(context.modules) ||
+      !context.modules.includes('pms_referral_commissions')
+    ) {
+      throw new BadRequestException('Booking Commissions module is not enabled for this tenant');
+    }
+
+    const resRepo = ds.getRepository(Reservation);
+    const reservation = await resRepo.findOne({
+      where: { id: reservationId, tenantId, propertyId },
+    });
+    if (!reservation) throw new NotFoundException('Reservation not found');
+
+    if (dto.hasCommission === false || dto.commissionStatus === 'NONE') {
+      reservation.hasCommission = false;
+      reservation.commissionAmount = 0;
+      reservation.commissionStatus = CommissionStatus.NONE;
+      reservation.commissionPaidAt = null;
+      reservation.commissionNotes = null;
+    } else {
+      reservation.hasCommission = true;
+      if (
+        dto.commissionAmount !== undefined &&
+        dto.commissionAmount !== null &&
+        String(dto.commissionAmount).trim() !== ''
+      ) {
+        const parsed = Number(dto.commissionAmount);
+        if (isNaN(parsed) || parsed < 0) {
+          throw new BadRequestException('Commission amount must be a non-negative number');
+        }
+        reservation.commissionAmount = Number(parsed.toFixed(2));
+      } else if (!Number(reservation.commissionAmount)) {
+        reservation.commissionAmount = 500;
+      }
+
+      if (dto.commissionStatus === 'PAID') {
+        reservation.commissionStatus = CommissionStatus.PAID;
+        reservation.commissionPaidAt = reservation.commissionPaidAt || new Date();
+      } else if (dto.commissionStatus === 'PENDING') {
+        reservation.commissionStatus = CommissionStatus.PENDING;
+        reservation.commissionPaidAt = null;
+      } else if (reservation.commissionStatus === CommissionStatus.NONE) {
+        reservation.commissionStatus = CommissionStatus.PENDING;
+      }
+
+      if (dto.commissionNotes !== undefined) {
+        reservation.commissionNotes = dto.commissionNotes?.trim() || null;
+      }
+    }
+
+    const saved = await resRepo.save(reservation);
+
+    await ds.getRepository(AuditLog).save({
+      tenantId,
+      propertyId,
+      userId,
+      action: 'BOOKING_COMMISSION_UPDATED',
+      entity: 'Reservation',
+      entityId: saved.id,
+      details: JSON.stringify({
+        reservationNumber: saved.reservationNumber,
+        hasCommission: saved.hasCommission,
+        commissionAmount: Number(saved.commissionAmount),
+        commissionStatus: saved.commissionStatus,
+      }),
+    });
+
+    return saved;
   }
 }

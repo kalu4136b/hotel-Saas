@@ -84,6 +84,13 @@ export const PLATFORM_MODULES: PlatformModuleInfo[] = [
     description:
       'Opt-in custom booking modal: replaces Nationality & Adults/Children with total people count, requires primary NIC/Passport, and allows adding additional guest NIC/Passports up to the guest count.',
   },
+  {
+    id: 'pms_referral_commissions',
+    label: 'Booking Commissions',
+    category: 'PMS & Lodging',
+    description:
+      'Opt-in internal booking commission tracker (default Rs. 500 per booking, editable) with payout status and commission ledger.',
+  },
 
   // Operations & Management
   {

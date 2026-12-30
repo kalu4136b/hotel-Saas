@@ -91,6 +91,11 @@ export interface FrontDeskReservation {
   source: string;
   specialRequests?: string;
   additionalGuestIds?: { idNumber: string; guestName?: string }[] | null;
+  hasCommission?: boolean;
+  commissionAmount?: number;
+  commissionStatus?: 'NONE' | 'PENDING' | 'PAID' | string;
+  commissionPaidAt?: string | null;
+  commissionNotes?: string | null;
   guest?: FrontDeskGuest;
   roomType?: RoomTypeInfo;
   room?: FrontDeskRoom;

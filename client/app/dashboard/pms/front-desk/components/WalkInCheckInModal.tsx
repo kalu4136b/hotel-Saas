@@ -13,6 +13,7 @@ import {
 import AdditionalGuestIdsSection, {
   AdditionalGuestIdEntry,
 } from './AdditionalGuestIdsSection';
+import BookingCommissionSection from './BookingCommissionSection';
 
 interface WalkInCheckInModalProps {
   open: boolean;
@@ -37,9 +38,14 @@ export default function WalkInCheckInModal({
     .split('T')[0];
 
   const isSimplifiedGuestMode = useTenantModule('pms_simplified_guest_ids');
+  const isCommissionEnabled = useTenantModule('pms_referral_commissions');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hasCommission, setHasCommission] = useState(false);
+  const [commissionAmount, setCommissionAmount] = useState('500');
+  const [commissionPaidNow, setCommissionPaidNow] = useState(false);
+  const [commissionNotes, setCommissionNotes] = useState('');
   const [additionalGuestIds, setAdditionalGuestIds] = useState<
     AdditionalGuestIdEntry[]
   >([]);
@@ -249,6 +255,16 @@ export default function WalkInCheckInModal({
         additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
         depositPaid: Number(form.depositPaid) || 0,
         specialRequests: form.specialRequests,
+        hasCommission: isCommissionEnabled ? hasCommission : undefined,
+        commissionAmount:
+          isCommissionEnabled && hasCommission
+            ? Number(commissionAmount || 500)
+            : undefined,
+        commissionPaidNow: isCommissionEnabled && hasCommission ? commissionPaidNow : undefined,
+        commissionNotes:
+          isCommissionEnabled && hasCommission && commissionNotes.trim()
+            ? commissionNotes.trim()
+            : undefined,
       });
       await onSuccess(res.reservation.id);
     } catch (err: unknown) {
@@ -624,6 +640,20 @@ export default function WalkInCheckInModal({
                 {formatMoney(estSubtotal, currency)}
               </span>
             </div>
+          )}
+
+          {isCommissionEnabled && (
+            <BookingCommissionSection
+              enabled={hasCommission}
+              onEnabledChange={setHasCommission}
+              amount={commissionAmount}
+              onAmountChange={setCommissionAmount}
+              paidNow={commissionPaidNow}
+              onPaidNowChange={setCommissionPaidNow}
+              notes={commissionNotes}
+              onNotesChange={setCommissionNotes}
+              currency={currency}
+            />
           )}
 
           <div>

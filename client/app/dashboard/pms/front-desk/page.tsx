@@ -27,8 +27,10 @@ import {
   BedDouble,
   History,
   AlertTriangle,
+  Coins,
 } from 'lucide-react';
 import DailyInfoSheetTab from './components/DailyInfoSheetTab';
+import CommissionsTab from './components/CommissionsTab';
 import GuestFolioModal from './components/GuestFolioModal';
 import WalkInCheckInModal from './components/WalkInCheckInModal';
 import AdditionalGuestIdsSection, {
@@ -47,7 +49,13 @@ import {
   getErrorMessage,
 } from './components/frontDeskUtils';
 
-type FrontDeskTab = 'IN_HOUSE' | 'ARRIVALS' | 'DEPARTURES' | 'HISTORY' | 'DAILY_SHEET';
+type FrontDeskTab =
+  | 'IN_HOUSE'
+  | 'ARRIVALS'
+  | 'DEPARTURES'
+  | 'HISTORY'
+  | 'DAILY_SHEET'
+  | 'COMMISSIONS';
 type SourceFilter = 'ALL' | 'DIRECT' | 'WALK_IN' | 'OTA';
 type BalanceFilter = 'ALL' | 'BALANCE_DUE' | 'SETTLED';
 
@@ -63,7 +71,8 @@ function FrontDeskContent() {
       initialTabParam === 'ARRIVALS' ||
       initialTabParam === 'DEPARTURES' ||
       initialTabParam === 'HISTORY' ||
-      initialTabParam === 'DAILY_SHEET'
+      initialTabParam === 'DAILY_SHEET' ||
+      initialTabParam === 'COMMISSIONS'
     ) {
       return initialTabParam;
     }
@@ -89,6 +98,7 @@ function FrontDeskContent() {
   });
 
   const isSimplifiedGuestMode = useTenantModule('pms_simplified_guest_ids');
+  const isCommissionEnabled = useTenantModule('pms_referral_commissions');
 
   // Walk-In Modal
   const [walkInOpen, setWalkInOpen] = useState(false);
@@ -791,10 +801,25 @@ function FrontDeskContent() {
             <FileSpreadsheet className="w-4 h-4" />
             <span>Daily Information Sheet</span>
           </button>
+
+          {isCommissionEnabled && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('COMMISSIONS')}
+              className={`flex items-center gap-2 px-4 py-3 text-xs font-bold border-b-2 transition mb-[-2px] whitespace-nowrap ${
+                activeTab === 'COMMISSIONS'
+                  ? 'border-[#00C48C] text-[#00C48C]'
+                  : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Coins className="w-4 h-4" />
+              <span>Commissions</span>
+            </button>
+          )}
         </div>
 
         {/* Search & Filter Bar */}
-        {activeTab !== 'DAILY_SHEET' && (
+        {activeTab !== 'DAILY_SHEET' && activeTab !== 'COMMISSIONS' && (
           <div className="bg-white p-3.5 rounded-2xl border border-[#E2E8F0] shadow-xs flex flex-col md:flex-row items-center justify-between gap-3 print:hidden">
             <div className="relative w-full md:w-96">
               <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1337,6 +1362,15 @@ function FrontDeskContent() {
           <DailyInfoSheetTab
             defaultDate={todayDate}
             onOpenFolio={(resId) => void openFolioModal(resId)}
+          />
+        )}
+
+        {/* Tab 6: Booking Commissions (Opt-In Module) */}
+        {activeTab === 'COMMISSIONS' && isCommissionEnabled && (
+          <CommissionsTab
+            fallbackCurrency={currency}
+            onFeedback={showToast}
+            onReloadOverview={fetchOverview}
           />
         )}
       </div>

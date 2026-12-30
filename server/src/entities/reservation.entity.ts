@@ -29,6 +29,12 @@ export enum StayType {
   SHORT_STAY = 'SHORT_STAY',
 }
 
+export enum CommissionStatus {
+  NONE = 'NONE',
+  PENDING = 'PENDING',
+  PAID = 'PAID',
+}
+
 @Entity('reservations')
 @Index(['tenantId', 'propertyId'])
 @Index(['propertyId', 'reservationNumber'], { unique: true })
@@ -154,6 +160,32 @@ export class Reservation {
 
   @Column({ name: 'additional_guest_ids', type: 'json', nullable: true })
   additionalGuestIds?: { idNumber: string; guestName?: string }[] | null;
+
+  @Column({ name: 'has_commission', type: 'boolean', default: false })
+  hasCommission: boolean;
+
+  @Column({
+    name: 'commission_amount',
+    type: 'decimal',
+    precision: 10,
+    scale: 2,
+    default: 0.0,
+  })
+  commissionAmount: number;
+
+  @Column({
+    name: 'commission_status',
+    type: 'enum',
+    enum: ['NONE', 'PENDING', 'PAID'],
+    default: 'NONE',
+  })
+  commissionStatus: CommissionStatus;
+
+  @Column({ name: 'commission_paid_at', type: 'timestamp', nullable: true })
+  commissionPaidAt: Date | null;
+
+  @Column({ name: 'commission_notes', type: 'text', nullable: true })
+  commissionNotes: string | null;
 
   @OneToMany(() => ReservationRoom, (rr) => rr.reservation)
   reservationRooms: ReservationRoom[];

@@ -229,6 +229,10 @@ export class PmsController {
       depositPaid?: number;
       source?: string;
       specialRequests?: string;
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionPaidNow?: boolean;
+      commissionNotes?: string;
     },
   ) {
     return this.pmsService.createReservation(
@@ -294,6 +298,10 @@ export class PmsController {
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
       specialRequests?: string;
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionPaidNow?: boolean;
+      commissionNotes?: string;
     },
   ) {
     return this.pmsService.walkInCheckIn(
@@ -581,6 +589,45 @@ export class PmsController {
     },
   ) {
     return this.pmsService.postFolioRefund(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      reservationId,
+      dto,
+      this.getUserId(req),
+    );
+  }
+
+  // 7. Booking Commissions (Opt-In Module)
+  @RequirePermissions('pms_front_desk', 'pms_reservations', 'reports')
+  @Get('commissions')
+  getCommissions(
+    @Request() req: any,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.pmsService.getCommissions(
+      req.user.tenantId,
+      this.getPropId(req)!,
+      { startDate, endDate, status, search },
+    );
+  }
+
+  @RequirePermissions('pms_front_desk', 'pms_reservations')
+  @Patch('reservations/:id/commission')
+  updateReservationCommission(
+    @Request() req: any,
+    @Param('id') reservationId: string,
+    @Body()
+    dto: {
+      hasCommission?: boolean;
+      commissionAmount?: number | string | null;
+      commissionStatus?: 'NONE' | 'PENDING' | 'PAID';
+      commissionNotes?: string | null;
+    },
+  ) {
+    return this.pmsService.updateReservationCommission(
       req.user.tenantId,
       this.getPropId(req)!,
       reservationId,

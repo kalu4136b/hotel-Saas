@@ -784,6 +784,10 @@ export const pmsApi = {
     depositPaid?: number;
     source?: string;
     specialRequests?: string;
+    hasCommission?: boolean;
+    commissionAmount?: number;
+    commissionPaidNow?: boolean;
+    commissionNotes?: string;
   }) {
     return apiRequest('/api/pms/reservations', {
       method: 'POST',
@@ -826,6 +830,10 @@ export const pmsApi = {
     additionalGuestIds?: { idNumber: string; guestName?: string }[];
     depositPaid?: number;
     specialRequests?: string;
+    hasCommission?: boolean;
+    commissionAmount?: number;
+    commissionPaidNow?: boolean;
+    commissionNotes?: string;
   }) {
     return apiRequest('/api/pms/front-desk/walk-in', {
       method: 'POST',
@@ -992,6 +1000,36 @@ export const pmsApi = {
   ) {
     return apiRequest(`/api/pms/folios/${reservationId}/refunds`, {
       method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async getCommissions(params?: {
+    startDate?: string;
+    endDate?: string;
+    status?: string;
+    search?: string;
+  }) {
+    const sp = new URLSearchParams();
+    if (params?.startDate) sp.append('startDate', params.startDate);
+    if (params?.endDate) sp.append('endDate', params.endDate);
+    if (params?.status && params.status !== 'ALL') sp.append('status', params.status);
+    if (params?.search) sp.append('search', params.search);
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return apiRequest(`/api/pms/commissions${qs}`, { method: 'GET' });
+  },
+
+  async updateReservationCommission(
+    reservationId: string,
+    data: {
+      hasCommission?: boolean;
+      commissionAmount?: number;
+      commissionStatus?: 'NONE' | 'PENDING' | 'PAID';
+      commissionNotes?: string;
+    },
+  ) {
+    return apiRequest(`/api/pms/reservations/${reservationId}/commission`, {
+      method: 'PATCH',
       body: JSON.stringify(data),
     });
   },

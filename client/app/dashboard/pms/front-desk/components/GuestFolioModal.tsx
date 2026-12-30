@@ -2,6 +2,7 @@
 
 import React, { useRef, useState } from 'react';
 import { pmsApi, posApi } from '@/lib/api';
+import { useTenantModule } from '@/lib/useTenantModule';
 import { printA4Document } from '@/lib/print';
 import {
   Plus,
@@ -26,6 +27,7 @@ import {
   Search,
   ChefHat,
   ReceiptText,
+  Coins,
 } from 'lucide-react';
 import {
   FolioItemRecord,
@@ -69,6 +71,7 @@ export default function GuestFolioModal({
   onOpenAdjustDates,
   onFeedback,
 }: GuestFolioModalProps) {
+  const isCommissionEnabled = useTenantModule('pms_referral_commissions');
   const folioPrintRef = useRef<HTMLDivElement>(null);
   const [postChargeOpen, setPostChargeOpen] = useState(false);
   const [chargeMode, setChargeMode] = useState<'POS_MENU' | 'CUSTOM'>('POS_MENU');
@@ -401,6 +404,24 @@ export default function GuestFolioModal({
     }
   };
 
+  const handleMarkCommissionPaid = async () => {
+    if (!folio?.reservation) return;
+    const nextStatus =
+      folio.reservation.commissionStatus === 'PAID' ? 'PENDING' : 'PAID';
+    setSubmitting(true);
+    try {
+      await pmsApi.updateReservationCommission(folio.reservationId, {
+        commissionStatus: nextStatus,
+      });
+      await Promise.all([onRefreshFolio(folio.reservationId), onReloadOverview()]);
+      onFeedback('success', `Booking commission marked ${nextStatus}.`);
+    } catch (err: unknown) {
+      onFeedback('error', getErrorMessage(err, 'Failed to update commission status'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleCheckOutSingleRoom = async (rr: ReservationRoomRecord) => {
     if (!folio) return;
     const otherActive = resRooms.filter(
@@ -684,6 +705,49 @@ export default function GuestFolioModal({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {/* Internal Booking Commission Strip (Never printed on Guest Tax Statement) */}
+            {isCommissionEnabled && folio.reservation?.hasCommission && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs print:hidden">
+                <div className="flex items-center gap-2">
+                  <Coins className="w-4 h-4 text-amber-700 shrink-0" />
+                  <div>
+                    <span className="font-bold text-[#0F172A]">
+                      Commission (Internal):{' '}
+                      <span className="font-mono">
+                        {formatMoney(folio.reservation.commissionAmount || 0, currency)}
+                      </span>
+                    </span>
+                    <span
+                      className={`ml-2 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        folio.reservation.commissionStatus === 'PAID'
+                          ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
+                          : 'bg-white text-amber-700 border-amber-300'
+                      }`}
+                    >
+                      {folio.reservation.commissionStatus || 'PENDING'}
+                    </span>
+                    {folio.reservation.commissionNotes && (
+                      <span className="ml-2 text-[11px] text-[#64748B]">
+                        · {folio.reservation.commissionNotes}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleMarkCommissionPaid()}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition disabled:opacity-50 ${
+                    folio.reservation.commissionStatus === 'PAID'
+                      ? 'bg-white border border-amber-300 text-amber-800 hover:bg-amber-100'
+                      : 'bg-[#00C48C] hover:bg-[#00B07D] text-white'
+                  }`}
+                >
+                  {folio.reservation.commissionStatus === 'PAID' ? 'Set Pending' : 'Mark Paid'}
+                </button>
               </div>
             )}
 
