@@ -66,6 +66,7 @@ export default function WalkInCheckInModal({
     adultsCount: 2,
     childrenCount: 0,
     depositPaid: 0,
+    depositPaymentMethod: 'CASH',
     specialRequests: '',
   });
 
@@ -254,6 +255,8 @@ export default function WalkInCheckInModal({
         totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
         additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
         depositPaid: Number(form.depositPaid) || 0,
+        depositPaymentMethod:
+          Number(form.depositPaid) > 0 ? form.depositPaymentMethod : undefined,
         specialRequests: form.specialRequests,
         hasCommission: isCommissionEnabled ? hasCommission : undefined,
         commissionAmount:
@@ -580,18 +583,33 @@ export default function WalkInCheckInModal({
               </div>
               <div>
                 <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.depositPaid}
-                  onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
-                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
-                />
+                <div className="flex items-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#00C48C] focus-within:bg-white transition">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.depositPaid}
+                    onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
+                    className="w-full min-w-0 px-3 py-2 bg-transparent text-xs font-mono font-bold text-[#00C48C] focus:outline-none"
+                  />
+                  <div className="h-5 w-px bg-[#CBD5E1] shrink-0" />
+                  <select
+                    aria-label="Advance deposit payment method"
+                    value={form.depositPaymentMethod}
+                    onChange={(e) =>
+                      setForm({ ...form, depositPaymentMethod: e.target.value })
+                    }
+                    className="px-2.5 py-2 bg-transparent text-[11px] font-bold text-[#334155] focus:outline-none cursor-pointer shrink-0"
+                  >
+                    <option value="CASH">Cash</option>
+                    <option value="CARD">Card</option>
+                    <option value="BANK_TRANSFER">Bank</option>
+                  </select>
+                </div>
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-[1fr_1fr_1.6fr] gap-3">
               <div>
                 <label className="block text-xs font-bold text-[#334155] mb-1">Adults</label>
                 <input
@@ -614,14 +632,29 @@ export default function WalkInCheckInModal({
               </div>
               <div>
                 <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.depositPaid}
-                  onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
-                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
-                />
+                <div className="flex items-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#00C48C] focus-within:bg-white transition">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.depositPaid}
+                    onChange={(e) => setForm({ ...form, depositPaid: Number(e.target.value) })}
+                    className="w-full min-w-0 px-3 py-2 bg-transparent text-xs font-mono font-bold text-[#00C48C] focus:outline-none"
+                  />
+                  <div className="h-5 w-px bg-[#CBD5E1] shrink-0" />
+                  <select
+                    aria-label="Advance deposit payment method"
+                    value={form.depositPaymentMethod}
+                    onChange={(e) =>
+                      setForm({ ...form, depositPaymentMethod: e.target.value })
+                    }
+                    className="px-2 py-2 bg-transparent text-[11px] font-bold text-[#334155] focus:outline-none cursor-pointer shrink-0"
+                  >
+                    <option value="CASH">Cash</option>
+                    <option value="CARD">Card</option>
+                    <option value="BANK_TRANSFER">Bank</option>
+                  </select>
+                </div>
               </div>
             </div>
           )}

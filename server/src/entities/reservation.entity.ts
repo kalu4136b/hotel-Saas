@@ -146,6 +146,14 @@ export class Reservation {
   depositPaid: number;
 
   @Column({
+    name: 'deposit_payment_method',
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+  })
+  depositPaymentMethod: string | null;
+
+  @Column({
     type: 'enum',
     enum: ReservationStatus,
     default: ReservationStatus.CONFIRMED,

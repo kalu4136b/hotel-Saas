@@ -87,6 +87,7 @@ export interface FrontDeskReservation {
   nightlyRate: number;
   totalAmount: number;
   depositPaid: number;
+  depositPaymentMethod?: string | null;
   status: string;
   source: string;
   specialRequests?: string;

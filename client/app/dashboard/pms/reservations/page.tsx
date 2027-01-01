@@ -72,6 +72,7 @@ export default function ReservationsPage() {
     adultsCount: 2,
     childrenCount: 0,
     depositPaid: 0,
+    depositPaymentMethod: 'CASH',
     source: 'DIRECT',
     specialRequests: '',
   });
@@ -271,6 +272,8 @@ export default function ReservationsPage() {
         totalGuests: isSimplifiedGuestMode ? totalGuests : undefined,
         additionalGuestIds: isSimplifiedGuestMode ? cleanedExtras : undefined,
         depositPaid: Number(newBooking.depositPaid) || 0,
+        depositPaymentMethod:
+          Number(newBooking.depositPaid) > 0 ? newBooking.depositPaymentMethod : undefined,
         source: newBooking.source,
         specialRequests: newBooking.specialRequests,
         hasCommission: isCommissionEnabled ? hasCommission : undefined,
@@ -301,6 +304,7 @@ export default function ReservationsPage() {
         guestHomeAddress: '',
         passportOrId: '',
         depositPaid: 0,
+        depositPaymentMethod: 'CASH',
         specialRequests: '',
       }));
       setNewBookingModalOpen(false);
@@ -558,6 +562,11 @@ export default function ReservationsPage() {
                           {Number(res.depositPaid) > 0 && (
                             <div className="text-[10px] text-[#00C48C] font-semibold">
                               Deposit: Rs. {Number(res.depositPaid).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                              {res.depositPaymentMethod && (
+                                <span className="ml-1 text-[9.5px] font-bold text-[#64748B]">
+                                  ({res.depositPaymentMethod === 'BANK_TRANSFER' ? 'Bank' : res.depositPaymentMethod})
+                                </span>
+                              )}
                             </div>
                           )}
                         </td>
@@ -945,18 +954,39 @@ export default function ReservationsPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-[#334155] mb-1">Deposit (Rs.)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={newBooking.depositPaid}
-                        onChange={(e) => setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })}
-                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
-                      />
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
+                      <div className="flex items-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#00C48C] focus-within:bg-white transition">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={newBooking.depositPaid}
+                          onChange={(e) =>
+                            setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })
+                          }
+                          className="w-full min-w-0 px-3 py-2 bg-transparent text-xs font-mono font-bold text-[#00C48C] focus:outline-none"
+                        />
+                        <div className="h-5 w-px bg-[#CBD5E1] shrink-0" />
+                        <select
+                          aria-label="Deposit payment method"
+                          value={newBooking.depositPaymentMethod}
+                          onChange={(e) =>
+                            setNewBooking({
+                              ...newBooking,
+                              depositPaymentMethod: e.target.value,
+                            })
+                          }
+                          className="px-2.5 py-2 bg-transparent text-[11px] font-bold text-[#334155] focus:outline-none cursor-pointer shrink-0"
+                        >
+                          <option value="CASH">Cash</option>
+                          <option value="CARD">Card</option>
+                          <option value="BANK_TRANSFER">Bank</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-[1fr_1fr_1.6fr] gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#334155] mb-1">Adults</label>
                       <input
@@ -978,14 +1008,35 @@ export default function ReservationsPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-[#334155] mb-1">Deposit (Rs.)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={newBooking.depositPaid}
-                        onChange={(e) => setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })}
-                        className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono font-bold text-[#00C48C]"
-                      />
+                      <label className="block text-xs font-bold text-[#334155] mb-1">Advance Deposit</label>
+                      <div className="flex items-center bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#00C48C] focus-within:bg-white transition">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={newBooking.depositPaid}
+                          onChange={(e) =>
+                            setNewBooking({ ...newBooking, depositPaid: Number(e.target.value) })
+                          }
+                          className="w-full min-w-0 px-3 py-2 bg-transparent text-xs font-mono font-bold text-[#00C48C] focus:outline-none"
+                        />
+                        <div className="h-5 w-px bg-[#CBD5E1] shrink-0" />
+                        <select
+                          aria-label="Deposit payment method"
+                          value={newBooking.depositPaymentMethod}
+                          onChange={(e) =>
+                            setNewBooking({
+                              ...newBooking,
+                              depositPaymentMethod: e.target.value,
+                            })
+                          }
+                          className="px-2 py-2 bg-transparent text-[11px] font-bold text-[#334155] focus:outline-none cursor-pointer shrink-0"
+                        >
+                          <option value="CASH">Cash</option>
+                          <option value="CARD">Card</option>
+                          <option value="BANK_TRANSFER">Bank</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 )}

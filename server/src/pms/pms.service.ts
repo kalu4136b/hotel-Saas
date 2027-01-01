@@ -407,7 +407,7 @@ export class PmsService {
     if (totalPayments > 0) {
       await manager.getRepository(FolioPayment).save({
         folioId: folio.id,
-        paymentMethod: 'DEPOSIT',
+        paymentMethod: reservation.depositPaymentMethod || 'DEPOSIT',
         amount: totalPayments,
         receiptNumber: `DEP-${reservation.reservationNumber}`,
       });
@@ -923,6 +923,7 @@ export class PmsService {
       totalGuests?: number;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
+      depositPaymentMethod?: string;
       source?: string;
       specialRequests?: string;
       hasCommission?: boolean;
@@ -1099,6 +1100,10 @@ export class PmsService {
         nightlyRate: combinedNightlyRate,
         totalAmount: combinedTotalAmount,
         depositPaid: Number(dto.depositPaid) || 0,
+        depositPaymentMethod:
+          Number(dto.depositPaid) > 0
+            ? (dto.depositPaymentMethod?.trim().toUpperCase() || 'CASH')
+            : null,
         status: ReservationStatus.CONFIRMED,
         source: dto.source || 'DIRECT',
         specialRequests: dto.specialRequests || undefined,
@@ -1510,6 +1515,7 @@ export class PmsService {
       totalGuests?: number;
       additionalGuestIds?: { idNumber: string; guestName?: string }[];
       depositPaid?: number;
+      depositPaymentMethod?: string;
       specialRequests?: string;
       hasCommission?: boolean;
       commissionAmount?: number | string | null;
@@ -1676,6 +1682,10 @@ export class PmsService {
           nightlyRate: combinedNightlyRate,
           totalAmount: combinedTotalAmount,
           depositPaid,
+          depositPaymentMethod:
+            depositPaid > 0
+              ? (dto.depositPaymentMethod?.trim().toUpperCase() || 'CASH')
+              : null,
           status: ReservationStatus.CHECKED_IN,
           source: 'WALK_IN',
           specialRequests: dto.specialRequests?.trim() || undefined,

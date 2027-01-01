@@ -782,6 +782,7 @@ export const pmsApi = {
     totalGuests?: number;
     additionalGuestIds?: { idNumber: string; guestName?: string }[];
     depositPaid?: number;
+    depositPaymentMethod?: string;
     source?: string;
     specialRequests?: string;
     hasCommission?: boolean;
@@ -829,6 +830,7 @@ export const pmsApi = {
     totalGuests?: number;
     additionalGuestIds?: { idNumber: string; guestName?: string }[];
     depositPaid?: number;
+    depositPaymentMethod?: string;
     specialRequests?: string;
     hasCommission?: boolean;
     commissionAmount?: number;

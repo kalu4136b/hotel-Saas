@@ -1116,7 +1116,14 @@ function FrontDeskContent() {
                             })()}
                           </td>
                           <td className="px-5 py-3.5 text-right font-mono font-bold text-[#00C48C]">
-                            {formatMoney(res.depositPaid || 0, currency)}
+                            <div>{formatMoney(res.depositPaid || 0, currency)}</div>
+                            {Number(res.depositPaid || 0) > 0 && res.depositPaymentMethod && (
+                              <div className="text-[9.5px] font-sans font-bold text-[#64748B]">
+                                {res.depositPaymentMethod === 'BANK_TRANSFER'
+                                  ? 'Bank Transfer'
+                                  : res.depositPaymentMethod}
+                              </div>
+                            )}
                           </td>
                           <td className="px-5 py-3.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
